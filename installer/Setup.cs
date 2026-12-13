@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("P22 Display 安装程序")]
 [assembly: AssemblyDescription("MSI MPG CORELIQUID P22 同屏显示工具安装向导")]
 [assembly: AssemblyProduct("P22 Display Setup")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace P22Setup
 {
@@ -79,7 +79,7 @@ namespace P22Setup
     static class InstallerEngine
     {
         public const string AppName = "P22 Display";
-        public const string AppVersion = "1.2.1.0";
+        public const string AppVersion = "2.0.0.0";
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const string RegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P22Display";
 
@@ -456,11 +456,11 @@ namespace P22Setup
 
             Controls.Add(new Label
             {
-                Text = "v1.2.1  ·  MPG CORELIQUID P22 同屏显示工具（时间 / CPU / GPU）",
+                Text = "v2.0.0  ·  MPG CORELIQUID P22 多表盘 / 音频频谱 / 黑胶音乐 / 场景联动",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = Color.FromArgb(130, 130, 140),
                 Location = new Point(84, 50),
-                Size = new Size(430, 20)
+                Size = new Size(440, 20)
             });
 
             // Main Options Card

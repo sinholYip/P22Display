@@ -1,17 +1,27 @@
 $ErrorActionPreference = 'Stop'
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$fxDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$winMdDir = 'C:\Windows\System32\WinMetadata'
 $inst = $PSScriptRoot
 $root = Split-Path -Parent $inst
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $inst '_stage'
 
-if (-not (Test-Path (Join-Path $root 'HWiNFO64.dll'))) {
-    throw "Missing HWiNFO64.dll in $root. Please copy it from your MSI EZ Display P22 installation directory before packaging."
+$hwCandidates = @(
+    (Join-Path $root 'HWiNFO64.dll'),
+    'C:\Program Files (x86)\MSI_EZ_Display_P22\HWiNFO64.dll',
+    'C:\Program Files\P22Display\HWiNFO64.dll'
+)
+$hwDll = $hwCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $hwDll) {
+    throw "Missing HWiNFO64.dll. Please copy it into $root (e.g. from MSI EZ Display P22 install dir) before packaging."
 }
 
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+$srcFiles = Get-ChildItem (Join-Path $root 'src') -Filter '*.cs' | ForEach-Object { $_.FullName }
 
 # 1. Build fresh P22Display.exe into staging dir directly (never fails even if user is running main exe!)
 Write-Output "[1/4] Building P22Display.exe..."
@@ -19,7 +29,11 @@ Write-Output "[1/4] Building P22Display.exe..."
     /win32manifest:"$root\app.manifest" `
     /win32icon:"$root\app.ico" `
     /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-    /out:"$stage\P22Display.exe" "$root\P22Display.cs"
+    /r:"$fxDir\System.Runtime.dll" `
+    /r:"$winMdDir\Windows.Foundation.winmd" `
+    /r:"$winMdDir\Windows.Media.winmd" `
+    /r:"$winMdDir\Windows.Storage.winmd" `
+    /out:"$stage\P22Display.exe" $srcFiles
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 2. Build Uninstall.exe into staging dir
@@ -32,8 +46,8 @@ Write-Output "[2/4] Building Uninstall.exe..."
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 3. Copy HWiNFO64.dll and app.ico into staging and compress into payload.zip
-Write-Output "[3/4] Compressing payload.zip..."
-Copy-Item "$root\HWiNFO64.dll" "$stage\HWiNFO64.dll" -Force
+Write-Output "[3/4] Compressing payload.zip (HWiNFO64.dll from $hwDll)..."
+Copy-Item $hwDll "$stage\HWiNFO64.dll" -Force
 Copy-Item "$root\app.ico" "$stage\app.ico" -Force
 
 $payloadZip = Join-Path $inst 'payload.zip'

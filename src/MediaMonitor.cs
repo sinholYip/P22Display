@@ -1,0 +1,432 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Threading;
+using Windows.Foundation;
+using Windows.Media;
+using Windows.Media.Control;
+using Windows.Storage.Streams;
+
+namespace P22Display
+{
+    sealed class MediaSnapshot
+    {
+        public bool HasSession;
+        public bool IsPlaying;
+        public bool IsVideoMedia;
+        public string SourceApp = "";
+        public string Title = "";
+        public string Artist = "";
+        public string Album = "";
+        public double DurationSec;
+        public double PositionSec;
+        public DateTime PositionTimestampUtc;
+        public DateTime LastPlayingUtc;
+        public int CoverRevision;
+
+        public double GetInterpolatedPositionSec(DateTime utcNow)
+        {
+            double pos = PositionSec;
+            if (IsPlaying && PositionTimestampUtc != DateTime.MinValue)
+            {
+                double dt = (utcNow - PositionTimestampUtc).TotalSeconds;
+                if (dt > 0 && dt < 30) pos += dt;
+            }
+            if (DurationSec > 0 && pos > DurationSec) pos = DurationSec;
+            if (pos < 0) pos = 0;
+            return pos;
+        }
+
+        public float GetProgress(DateTime utcNow)
+        {
+            if (DurationSec <= 0.5) return 0f;
+            float p = (float)(GetInterpolatedPositionSec(utcNow) / DurationSec);
+            return p < 0f ? 0f : (p > 1f ? 1f : p);
+        }
+
+        public MediaSnapshot CloneMeta()
+        {
+            return (MediaSnapshot)MemberwiseClone();
+        }
+    }
+
+    /// <summary>
+    /// Native Windows SMTC (GlobalSystemMediaTransportControls) monitor.
+    /// Compatible with NetEase Cloud Music, QQ Music, Spotify, Groove/Media Player, Chrome/Edge, PotPlayer, etc.
+    /// </summary>
+    sealed class MediaMonitor : IDisposable
+    {
+        private readonly object _lock = new object();
+        private MediaSnapshot _state = new MediaSnapshot();
+        private Bitmap _coverSquare;
+        private Bitmap _coverFull540;
+        private Bitmap _coverBlurredBg;
+        private string _lastTrackKey = "";
+        private int _coverRevision;
+        private volatile bool _disposed;
+        private volatile bool _onlyAudioApps;
+        private Thread _thread;
+
+        public MediaMonitor()
+        {
+            _thread = new Thread(PollLoop)
+            {
+                IsBackground = true,
+                Name = "P22SmtcMonitor"
+            };
+            _thread.Start();
+        }
+
+        public void SetOnlyAudioApps(bool onlyAudio)
+        {
+            _onlyAudioApps = onlyAudio;
+        }
+
+        public MediaSnapshot GetSnapshot()
+        {
+            lock (_lock) { return _state.CloneMeta(); }
+        }
+
+        public void WithCoverArt(Action<Bitmap, Bitmap, Bitmap> callback)
+        {
+            lock (_lock)
+            {
+                callback(_coverSquare, _coverFull540, _coverBlurredBg);
+            }
+        }
+
+        public bool ShouldDisplayMusicMode(bool autoSwitchEnabled, int pauseGraceSec, DateTime utcNow)
+        {
+            if (!autoSwitchEnabled) return false;
+            lock (_lock)
+            {
+                if (!_state.HasSession || string.IsNullOrEmpty(_state.Title)) return false;
+                if (_onlyAudioApps && _state.IsVideoMedia) return false;
+                if (_state.IsPlaying) return true;
+                if (_state.LastPlayingUtc != DateTime.MinValue &&
+                    (utcNow - _state.LastPlayingUtc).TotalSeconds <= Math.Max(1, pauseGraceSec))
+                    return true;
+                return false;
+            }
+        }
+
+        private void PollLoop()
+        {
+            GlobalSystemMediaTransportControlsSessionManager mgr = null;
+
+            while (!_disposed)
+            {
+                try
+                {
+                    if (mgr == null)
+                    {
+                        mgr = WaitWinRT(GlobalSystemMediaTransportControlsSessionManager.RequestAsync(), 3000);
+                        if (mgr == null)
+                        {
+                            Thread.Sleep(2000);
+                            continue;
+                        }
+                    }
+
+                    GlobalSystemMediaTransportControlsSession session = PickBestSession(mgr);
+                    if (session == null)
+                    {
+                        _lastTrackKey = "";
+                        lock (_lock)
+                        {
+                            _state.HasSession = false;
+                            _state.IsPlaying = false;
+                            _state.Title = "";
+                            _state.Artist = "";
+                            _state.Album = "";
+                            _state.SourceApp = "";
+                            if (_coverSquare != null) { _coverSquare.Dispose(); _coverSquare = null; }
+                            if (_coverFull540 != null) { _coverFull540.Dispose(); _coverFull540 = null; }
+                            if (_coverBlurredBg != null) { _coverBlurredBg.Dispose(); _coverBlurredBg = null; }
+                        }
+                        Thread.Sleep(500);
+                        continue;
+                    }
+
+                    var pb = session.GetPlaybackInfo();
+                    bool isPlaying = pb != null && pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                    bool isVideo = pb != null && pb.PlaybackType.HasValue && pb.PlaybackType.Value == MediaPlaybackType.Video;
+
+                    var props = WaitWinRT(session.TryGetMediaPropertiesAsync(), 1500);
+                    string title = props != null ? (props.Title ?? "").Trim() : "";
+                    string artist = props != null ? (props.Artist ?? "").Trim() : "";
+                    string album = props != null ? (props.AlbumTitle ?? "").Trim() : "";
+                    string appId = session.SourceAppUserModelId ?? "";
+
+                    // Secondary video heuristic if PlaybackType is unknown
+                    if (!isVideo && IsLikelyVideoPlayer(appId))
+                    {
+                        // Only classify as video if user asked for audio-only filtering
+                        isVideo = true;
+                    }
+
+                    var tl = session.GetTimelineProperties();
+                    double durSec = 0, posSec = 0;
+                    DateTime posTs = DateTime.UtcNow;
+                    if (tl != null)
+                    {
+                        durSec = (tl.EndTime - tl.StartTime).TotalSeconds;
+                        posSec = (tl.Position - tl.StartTime).TotalSeconds;
+                        if (durSec < 0) durSec = 0;
+                        if (posSec < 0) posSec = 0;
+                        if (tl.LastUpdatedTime.Year > 2000)
+                            posTs = tl.LastUpdatedTime.UtcDateTime;
+                    }
+
+                    string trackKey = appId + "|" + title + "|" + artist + "|" + album;
+                    bool trackChanged = trackKey != _lastTrackKey;
+
+                    Bitmap newSquare = null;
+                    Bitmap newFull540 = null;
+                    Bitmap newBlurred = null;
+                    bool updateCover = false;
+
+                    if (trackChanged)
+                    {
+                        _lastTrackKey = trackKey;
+                        updateCover = true;
+                        if (props != null && props.Thumbnail != null)
+                        {
+                            byte[] imgBytes = ReadThumbnailBytes(props.Thumbnail);
+                            if (imgBytes != null && imgBytes.Length > 0)
+                            {
+                                BuildCoverBitmaps(imgBytes, out newSquare, out newFull540, out newBlurred);
+                            }
+                        }
+                    }
+
+                    lock (_lock)
+                    {
+                        _state.HasSession = true;
+                        _state.IsPlaying = isPlaying;
+                        _state.IsVideoMedia = isVideo;
+                        _state.SourceApp = ShortAppName(appId);
+                        _state.Title = title;
+                        _state.Artist = artist;
+                        _state.Album = album;
+                        _state.DurationSec = durSec;
+                        _state.PositionSec = posSec;
+                        _state.PositionTimestampUtc = posTs;
+                        if (isPlaying) _state.LastPlayingUtc = DateTime.UtcNow;
+
+                        if (updateCover)
+                        {
+                            if (_coverSquare != null) _coverSquare.Dispose();
+                            if (_coverFull540 != null) _coverFull540.Dispose();
+                            if (_coverBlurredBg != null) _coverBlurredBg.Dispose();
+                            _coverSquare = newSquare;
+                            _coverFull540 = newFull540;
+                            _coverBlurredBg = newBlurred;
+                            _coverRevision++;
+                            _state.CoverRevision = _coverRevision;
+                        }
+                    }
+                }
+                catch
+                {
+                    mgr = null;
+                    Thread.Sleep(1500);
+                }
+
+                Thread.Sleep(450);
+            }
+        }
+
+        private GlobalSystemMediaTransportControlsSession PickBestSession(GlobalSystemMediaTransportControlsSessionManager mgr)
+        {
+            GlobalSystemMediaTransportControlsSession current = null;
+            try { current = mgr.GetCurrentSession(); } catch { }
+
+            if (current != null && IsSessionEligiblePlaying(current))
+                return current;
+
+            try
+            {
+                var all = mgr.GetSessions();
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        var s = all[i];
+                        if (s != null && IsSessionEligiblePlaying(s))
+                            return s;
+                    }
+                }
+            }
+            catch { }
+
+            return current;
+        }
+
+        private bool IsSessionEligiblePlaying(GlobalSystemMediaTransportControlsSession s)
+        {
+            try
+            {
+                var pb = s.GetPlaybackInfo();
+                if (pb == null || pb.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                    return false;
+                if (_onlyAudioApps)
+                {
+                    if (pb.PlaybackType.HasValue && pb.PlaybackType.Value == MediaPlaybackType.Video) return false;
+                    if (IsLikelyVideoPlayer(s.SourceAppUserModelId ?? "")) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsLikelyVideoPlayer(string appId)
+        {
+            string s = appId.ToLowerInvariant();
+            return s.Contains("potplayer") || s.Contains("vlc") || s.Contains("mpv") || s.Contains("mpc-hc") || s.Contains("movies");
+        }
+
+        private static string ShortAppName(string appId)
+        {
+            if (string.IsNullOrEmpty(appId)) return "";
+            string s = appId;
+            int bang = s.IndexOf('!');
+            if (bang > 0) s = s.Substring(0, bang);
+            int slash = Math.Max(s.LastIndexOf('\\'), s.LastIndexOf('/'));
+            if (slash >= 0 && slash < s.Length - 1) s = s.Substring(slash + 1);
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 4);
+            if (s.Length > 22) s = s.Substring(0, 22);
+            return s;
+        }
+
+        private static byte[] ReadThumbnailBytes(IRandomAccessStreamReference thumbRef)
+        {
+            IRandomAccessStreamWithContentType ras = null;
+            try
+            {
+                ras = WaitWinRT(thumbRef.OpenReadAsync(), 2000);
+                if (ras == null || ras.Size == 0) return null;
+                uint sz = (uint)Math.Min(ras.Size, 6 * 1024 * 1024);
+                using (var input = ras.GetInputStreamAt(0))
+                using (var reader = new DataReader(input))
+                {
+                    WaitWinRT(reader.LoadAsync(sz), 2000);
+                    uint avail = reader.UnconsumedBufferLength;
+                    if (avail == 0) return null;
+                    byte[] data = new byte[avail];
+                    reader.ReadBytes(data);
+                    return data;
+                }
+            }
+            catch { return null; }
+            finally
+            {
+                if (ras != null) try { ras.Dispose(); } catch { }
+            }
+        }
+
+        public static void BuildCoverBitmaps(byte[] imgBytes, out Bitmap square260, out Bitmap full540, out Bitmap blurred540)
+        {
+            square260 = null;
+            full540 = null;
+            blurred540 = null;
+            try
+            {
+                using (var ms = new MemoryStream(imgBytes))
+                using (var src = Image.FromStream(ms))
+                {
+                    int side = Math.Min(src.Width, src.Height);
+                    int sx = (src.Width - side) / 2;
+                    int sy = (src.Height - side) / 2;
+
+                    full540 = new Bitmap(540, 540, PixelFormat.Format24bppRgb);
+                    using (var gf = Graphics.FromImage(full540))
+                    {
+                        gf.SmoothingMode = SmoothingMode.AntiAlias;
+                        gf.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        gf.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        gf.DrawImage(src, new Rectangle(0, 0, 540, 540), new Rectangle(sx, sy, side, side), GraphicsUnit.Pixel);
+                    }
+
+                    square260 = new Bitmap(260, 260, PixelFormat.Format24bppRgb);
+                    using (var g = Graphics.FromImage(square260))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(full540, 0, 0, 260, 260);
+                    }
+
+                    // Fast ambient Gaussian-like blur via two-stage low-res bicubic resample
+                    using (var tiny1 = new Bitmap(32, 32, PixelFormat.Format24bppRgb))
+                    using (var tiny2 = new Bitmap(16, 16, PixelFormat.Format24bppRgb))
+                    {
+                        using (var g1 = Graphics.FromImage(tiny1))
+                        {
+                            g1.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g1.DrawImage(square260, 0, 0, 32, 32);
+                        }
+                        using (var g2 = Graphics.FromImage(tiny2))
+                        {
+                            g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g2.DrawImage(tiny1, 0, 0, 16, 16);
+                        }
+                        blurred540 = new Bitmap(540, 540, PixelFormat.Format24bppRgb);
+                        using (var g3 = Graphics.FromImage(blurred540))
+                        {
+                            g3.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g3.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g3.DrawImage(tiny2, -12, -12, 564, 564);
+                            using (var dim = new SolidBrush(Color.FromArgb(148, 6, 6, 8)))
+                                g3.FillRectangle(dim, 0, 0, 540, 540);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                if (square260 != null) { square260.Dispose(); square260 = null; }
+                if (full540 != null) { full540.Dispose(); full540 = null; }
+                if (blurred540 != null) { blurred540.Dispose(); blurred540 = null; }
+            }
+        }
+
+        private static T WaitWinRT<T>(IAsyncOperation<T> op, int timeoutMs)
+        {
+            if (op == null) return default(T);
+            using (var ev = new ManualResetEventSlim(false))
+            {
+                op.Completed = (info, status) => { try { ev.Set(); } catch { } };
+                if (op.Status == AsyncStatus.Started)
+                    ev.Wait(timeoutMs);
+                try
+                {
+                    if (op.Status == AsyncStatus.Completed)
+                        return op.GetResults();
+                    try { op.Cancel(); } catch { }
+                    return default(T);
+                }
+                finally
+                {
+                    try { op.Close(); } catch { }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            if (_thread != null && _thread.IsAlive)
+            {
+                try { _thread.Join(1000); } catch { }
+            }
+            lock (_lock)
+            {
+                if (_coverSquare != null) { _coverSquare.Dispose(); _coverSquare = null; }
+                if (_coverFull540 != null) { _coverFull540.Dispose(); _coverFull540 = null; }
+                if (_coverBlurredBg != null) { _coverBlurredBg.Dispose(); _coverBlurredBg = null; }
+            }
+        }
+    }
+}
