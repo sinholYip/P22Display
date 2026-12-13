@@ -8,6 +8,45 @@ using System.Windows.Forms;
 
 namespace P22Display
 {
+    /// <summary>
+    /// Single source of truth for P22 Display monochrome design language:
+    /// concentric corner radius scale (Card 12 -> Control/SubCard 8 -> Inner Pill 6)
+    /// and unified surface / border / typography colors.
+    /// </summary>
+    static class UiTheme
+    {
+        public const int RadiusCard = 12;
+        public const int RadiusControl = 8;
+        public const int RadiusInner = 6;
+
+        public static readonly Color BgWindow = Color.FromArgb(12, 12, 13);
+        public static readonly Color BgCard = Color.FromArgb(22, 22, 24);
+        public static readonly Color BgSubtle = Color.FromArgb(28, 28, 32);
+        public static readonly Color BgControl = Color.FromArgb(34, 34, 39);
+        public static readonly Color BgControlHover = Color.FromArgb(46, 46, 53);
+        public static readonly Color BgControlPressed = Color.FromArgb(54, 54, 62);
+
+        public static readonly Color BorderCard = Color.FromArgb(40, 40, 45);
+        public static readonly Color BorderControl = Color.FromArgb(56, 56, 64);
+        public static readonly Color BorderControlHover = Color.FromArgb(82, 82, 94);
+
+        public static readonly Color Accent = Color.FromArgb(244, 244, 245);
+        public static readonly Color AccentHover = Color.FromArgb(222, 222, 228);
+        public static readonly Color AccentText = Color.FromArgb(14, 14, 16);
+
+        public static readonly Color TextPrimary = Color.FromArgb(244, 244, 245);
+        public static readonly Color TextSecondary = Color.FromArgb(164, 164, 174);
+        public static readonly Color TextDim = Color.FromArgb(115, 115, 126);
+
+        public static readonly Color DangerBg = Color.FromArgb(46, 28, 30);
+        public static readonly Color DangerHover = Color.FromArgb(68, 34, 38);
+        public static readonly Color DangerBorder = Color.FromArgb(88, 46, 50);
+        public static readonly Color DangerText = Color.FromArgb(248, 176, 176);
+
+        public static readonly Color StatusOk = Color.FromArgb(74, 222, 128);
+        public static readonly Color StatusErr = Color.FromArgb(248, 113, 113);
+    }
+
     static class UiUtil
     {
         public static readonly StringFormat SfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
@@ -31,20 +70,20 @@ namespace P22Display
 
     sealed class RoundedCard : Panel
     {
-        public Color FillColor = Color.FromArgb(22, 22, 24);
-        public Color BorderColor = Color.FromArgb(40, 40, 44);
-        public int Radius = 12;
+        public Color FillColor = UiTheme.BgCard;
+        public Color BorderColor = UiTheme.BorderCard;
+        public int Radius = UiTheme.RadiusCard;
 
         public RoundedCard()
         {
             DoubleBuffered = true;
-            BackColor = Color.FromArgb(12, 12, 13);
+            BackColor = UiTheme.BgWindow;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : Color.FromArgb(12, 12, 13)))
+            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgWindow))
                 e.Graphics.FillRectangle(bg, ClientRectangle);
 
             using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
@@ -59,11 +98,12 @@ namespace P22Display
 
     sealed class MonoButton : Control
     {
-        public Color NormalBg = Color.FromArgb(36, 36, 40);
-        public Color HoverBg = Color.FromArgb(50, 50, 56);
-        public Color BorderColor = Color.FromArgb(56, 56, 62);
-        public Color TextColor = Color.FromArgb(244, 244, 245);
-        public int Radius = 8;
+        public Color NormalBg = UiTheme.BgControl;
+        public Color HoverBg = UiTheme.BgControlHover;
+        public Color BorderColor = UiTheme.BorderControl;
+        public Color HoverBorderColor = UiTheme.BorderControlHover;
+        public Color TextColor = UiTheme.TextPrimary;
+        public int Radius = UiTheme.RadiusControl;
         public bool Selected;
         private bool _hover, _down;
 
@@ -79,9 +119,10 @@ namespace P22Display
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color bg = Selected ? Color.FromArgb(244, 244, 245) : ((_down || _hover) ? HoverBg : NormalBg);
-            Color bd = Selected ? Color.FromArgb(244, 244, 245) : BorderColor;
-            Color tc = Selected ? Color.FromArgb(14, 14, 16) : TextColor;
+            Color bg = Selected ? UiTheme.Accent : (_down ? UiTheme.BgControlPressed : (_hover ? HoverBg : NormalBg));
+            if (!Selected && _down && NormalBg == UiTheme.Accent) bg = UiTheme.AccentHover;
+            Color bd = Selected ? UiTheme.Accent : (_hover ? (BorderColor == UiTheme.BorderControl ? HoverBorderColor : BorderColor) : BorderColor);
+            Color tc = Selected ? UiTheme.AccentText : TextColor;
 
             using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
             using (var fill = new SolidBrush(bg))
@@ -196,9 +237,9 @@ namespace P22Display
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var outer = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 8f))
-            using (var bg = new SolidBrush(Color.FromArgb(30, 30, 34)))
-            using (var pen = new Pen(Color.FromArgb(48, 48, 54), 1f)) { g.FillPath(bg, outer); g.DrawPath(pen, outer); }
+            using (var outer = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
+            using (var bg = new SolidBrush(UiTheme.BgSubtle))
+            using (var pen = new Pen(UiTheme.BorderControl, 1f)) { g.FillPath(bg, outer); g.DrawPath(pen, outer); }
 
             if (_items.Length == 0) return;
             float segW = (Width - 6f) / _items.Length;
@@ -209,15 +250,15 @@ namespace P22Display
                 bool sel = (i == _selectedIndex);
                 if (sel)
                 {
-                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 6f))
-                    using (var fill = new SolidBrush(Color.FromArgb(244, 244, 245))) g.FillPath(fill, sp);
+                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
+                    using (var fill = new SolidBrush(UiTheme.Accent)) g.FillPath(fill, sp);
                 }
                 else if (i == _hoverIndex)
                 {
-                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 6f))
-                    using (var fill = new SolidBrush(Color.FromArgb(42, 42, 46))) g.FillPath(fill, sp);
+                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
+                    using (var fill = new SolidBrush(UiTheme.BgControlHover)) g.FillPath(fill, sp);
                 }
-                Color tc = sel ? Color.FromArgb(14, 14, 16) : Color.FromArgb(168, 168, 178);
+                Color tc = sel ? UiTheme.AccentText : UiTheme.TextSecondary;
                 using (var f = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
                 using (var b = new SolidBrush(tc)) g.DrawString(_items[i], f, b, rect, UiUtil.SfCenter);
             }
@@ -260,7 +301,7 @@ namespace P22Display
     {
         public Color SwatchColor = Color.White;
         private bool _hover;
-        public ColorChip() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.5f); Size = new Size(110, 30); }
+        public ColorChip() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.5f); Size = new Size(113, 28); }
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
 
@@ -269,16 +310,17 @@ namespace P22Display
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 7f))
-            using (var fill = new SolidBrush(_hover ? Color.FromArgb(44, 44, 50) : Color.FromArgb(30, 30, 34)))
-            using (var pen = new Pen(Color.FromArgb(54, 54, 60), 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
+            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
+            using (var fill = new SolidBrush(_hover ? UiTheme.BgControlHover : UiTheme.BgSubtle))
+            using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
 
+            int swSz = 14, swY = (Height - swSz) / 2;
             using (var sw = new SolidBrush(SwatchColor))
-            using (var rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f)) { g.FillEllipse(sw, 9, 7, 16, 16); g.DrawEllipse(rim, 9, 7, 16, 16); }
+            using (var rim = new Pen(Color.FromArgb(95, 255, 255, 255), 1f)) { g.FillEllipse(sw, 9, swY, swSz, swSz); g.DrawEllipse(rim, 9, swY, swSz, swSz); }
 
-            using (var tb = new SolidBrush(Color.FromArgb(228, 228, 231)))
+            using (var tb = new SolidBrush(UiTheme.TextPrimary))
             {
-                g.DrawString(Text, Font, tb, new RectangleF(32, 0, Width - 36, Height), UiUtil.SfNear);
+                g.DrawString(Text, Font, tb, new RectangleF(30, 0, Width - 34, Height), UiUtil.SfNear);
             }
         }
     }
@@ -288,25 +330,26 @@ namespace P22Display
         public MonoMenuRenderer() : base(new MonoColorTable()) { }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = Color.FromArgb(244, 244, 245);
+            e.TextColor = UiTheme.TextPrimary;
             base.OnRenderItemText(e);
         }
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var rect = new Rectangle(3, 1, e.Item.Width - 6, e.Item.Height - 2);
-            using (var p = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, 5f))
-            using (var b = new SolidBrush(e.Item.Selected ? Color.FromArgb(52, 52, 58) : Color.FromArgb(24, 24, 27)))
+            using (var p = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
+            using (var b = new SolidBrush(e.Item.Selected ? UiTheme.BgControlHover : UiTheme.BgCard))
                 e.Graphics.FillPath(b, p);
         }
     }
 
     sealed class MonoColorTable : ProfessionalColorTable
     {
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(24, 24, 27); } }
-        public override Color MenuBorder { get { return Color.FromArgb(56, 56, 62); } }
-        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(24, 24, 27); } }
-        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(24, 24, 27); } }
-        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(24, 24, 27); } }
+        public override Color ToolStripDropDownBackground { get { return UiTheme.BgCard; } }
+        public override Color MenuBorder { get { return UiTheme.BorderControl; } }
+        public override Color ImageMarginGradientBegin { get { return UiTheme.BgCard; } }
+        public override Color ImageMarginGradientMiddle { get { return UiTheme.BgCard; } }
+        public override Color ImageMarginGradientEnd { get { return UiTheme.BgCard; } }
     }
 
     sealed class MonoDropdown : Control
@@ -372,18 +415,20 @@ namespace P22Display
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 7f))
-            using (var fill = new SolidBrush(_hover ? Color.FromArgb(42, 42, 48) : Color.FromArgb(30, 30, 34)))
-            using (var pen = new Pen(Color.FromArgb(54, 54, 60), 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
+            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
+            using (var fill = new SolidBrush(_hover ? UiTheme.BgControlHover : UiTheme.BgSubtle))
+            using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
 
             string disp = string.IsNullOrEmpty(_selected) ? "（未选择）" : _selected;
-            Color tc = string.IsNullOrEmpty(_selected) ? Color.FromArgb(120, 120, 130) : Color.FromArgb(244, 244, 245);
+            Color tc = string.IsNullOrEmpty(_selected) ? UiTheme.TextDim : UiTheme.TextPrimary;
             using (var b = new SolidBrush(tc))
                 g.DrawString(disp, Font, b, new RectangleF(10, 0, Width - 28, Height), UiUtil.SfNearEllipsis);
 
             int cx = Width - 14, cy = Height / 2 - 2;
-            using (var pen = new Pen(Color.FromArgb(161, 161, 170), 1.6f))
+            using (var pen = new Pen(UiTheme.TextSecondary, 1.6f))
             {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
                 g.DrawLine(pen, cx - 4, cy, cx, cy + 4);
                 g.DrawLine(pen, cx, cy + 4, cx + 4, cy);
             }
@@ -418,27 +463,38 @@ namespace P22Display
                 Size = new Size(320, 22)
             });
 
+            var txtBoxWrap = new RoundedCard
+            {
+                Location = new Point(20, 46),
+                Size = new Size(320, 32),
+                FillColor = UiTheme.BgSubtle,
+                BorderColor = UiTheme.BorderControl,
+                Radius = UiTheme.RadiusControl,
+                BackColor = BackColor
+            };
+            Controls.Add(txtBoxWrap);
+
             _txt = new TextBox
             {
                 Text = initialName ?? "",
-                Location = new Point(20, 48),
-                Size = new Size(320, 28),
-                BackColor = Color.FromArgb(30, 30, 34),
-                ForeColor = Color.FromArgb(244, 244, 245),
-                BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(10, 6),
+                Size = new Size(300, 22),
+                BackColor = UiTheme.BgSubtle,
+                ForeColor = UiTheme.TextPrimary,
+                BorderStyle = BorderStyle.None,
                 Font = new Font("Microsoft YaHei UI", 10f)
             };
-            Controls.Add(_txt);
+            txtBoxWrap.Controls.Add(_txt);
 
             var btnOk = new MonoButton
             {
                 Text = "保存",
                 Location = new Point(176, 96),
                 Size = new Size(78, 32),
-                NormalBg = Color.FromArgb(244, 244, 245),
-                HoverBg = Color.FromArgb(218, 218, 224),
-                BorderColor = Color.FromArgb(244, 244, 245),
-                TextColor = Color.FromArgb(14, 14, 16),
+                NormalBg = UiTheme.Accent,
+                HoverBg = UiTheme.AccentHover,
+                BorderColor = UiTheme.Accent,
+                TextColor = UiTheme.AccentText,
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
                 BackColor = BackColor
             };
@@ -680,21 +736,23 @@ namespace P22Display
                 if (idx == _items.Count)
                 {
                     bool hov = (_hoverIndex == -2);
-                    using (var p = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, 9f))
-                    using (var fill = new SolidBrush(hov ? Color.FromArgb(40, 40, 46) : Color.FromArgb(28, 28, 32)))
-                    using (var pen = new Pen(hov ? Color.FromArgb(161, 161, 170) : Color.FromArgb(64, 64, 72), 1.2f))
+                    using (var p = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
+                    using (var fill = new SolidBrush(hov ? UiTheme.BgControlHover : UiTheme.BgSubtle))
+                    using (var pen = new Pen(hov ? UiTheme.TextSecondary : UiTheme.BorderControl, 1.2f))
                     {
                         pen.DashStyle = DashStyle.Dash;
                         g.FillPath(fill, p);
                         g.DrawPath(pen, p);
                     }
                     int cx = thumbR.X + thumbR.Width / 2, cy = thumbR.Y + thumbR.Height / 2;
-                    using (var plusPen = new Pen(hov ? Color.FromArgb(244, 244, 245) : Color.FromArgb(150, 150, 160), 2f))
+                    using (var plusPen = new Pen(hov ? UiTheme.TextPrimary : UiTheme.TextSecondary, 2f))
                     {
-                        g.DrawLine(plusPen, cx - 9, cy, cx + 9, cy);
-                        g.DrawLine(plusPen, cx, cy - 9, cx, cy + 9);
+                        plusPen.StartCap = LineCap.Round;
+                        plusPen.EndCap = LineCap.Round;
+                        g.DrawLine(plusPen, cx - 8, cy, cx + 8, cy);
+                        g.DrawLine(plusPen, cx, cy - 8, cx, cy + 8);
                     }
-                    using (var tb = new SolidBrush(hov ? Color.FromArgb(228, 228, 231) : Color.FromArgb(130, 130, 140)))
+                    using (var tb = new SolidBrush(hov ? UiTheme.TextPrimary : UiTheme.TextDim))
                         g.DrawString("保存方案", Font, tb, labelR, UiUtil.SfCenterEllipsis);
                     continue;
                 }
@@ -704,7 +762,7 @@ namespace P22Display
                 bool hovered = (_hoverIndex == idx);
 
                 GraphicsState st = g.Save();
-                using (var clip = UiUtil.RoundedRect(thumbR.X, thumbR.Y, thumbR.Width, thumbR.Height, 9f))
+                using (var clip = UiUtil.RoundedRect(thumbR.X, thumbR.Y, thumbR.Width, thumbR.Height, UiTheme.RadiusControl))
                 {
                     g.SetClip(clip);
                     if (item.Thumb != null)
@@ -714,9 +772,9 @@ namespace P22Display
                 }
                 g.Restore(st);
 
-                Color borderCol = sel ? Color.FromArgb(244, 244, 245) : (hovered ? Color.FromArgb(130, 130, 140) : Color.FromArgb(52, 52, 58));
-                float borderW = sel ? 2.2f : 1.1f;
-                using (var bp = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, 9f))
+                Color borderCol = sel ? UiTheme.Accent : (hovered ? UiTheme.BorderControlHover : UiTheme.BorderControl);
+                float borderW = sel ? 2f : 1f;
+                using (var bp = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
                 using (var bpen = new Pen(borderCol, borderW))
                     g.DrawPath(bpen, bp);
 
@@ -915,8 +973,8 @@ namespace P22Display
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
             Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold);
-            BackColor = Color.FromArgb(22, 22, 24);
-            Height = 30;
+            BackColor = UiTheme.BgCard;
+            Height = 28;
         }
 
         public string OrderCsv
@@ -945,12 +1003,12 @@ namespace P22Display
         }
 
         private float SlotGap() { return 18f; }
-        private float SlotWidth() { return Math.Max(48f, (Width - 6f - SlotGap() * 2f) / 3f); }
+        private float SlotWidth() { return Math.Max(48f, (Width - 1.5f - SlotGap() * 2f) / 3f); }
         private RectangleF GetSlotRect(int idx)
         {
             float sw = SlotWidth();
-            float x = 3f + idx * (sw + SlotGap());
-            return new RectangleF(x, 2f, sw, Height - 4f);
+            float x = 0.5f + idx * (sw + SlotGap());
+            return new RectangleF(x, 0.5f, sw, Height - 1.5f);
         }
 
         private int HitSlot(int x)
@@ -969,7 +1027,7 @@ namespace P22Display
             {
                 float sw = SlotWidth();
                 float maxDragX = GetSlotRect(1).X; // cannot drag into locked slot 2 ("default")
-                _dragDrawX = Math.Max(2f, Math.Min(maxDragX + 4f, e.X - _dragOffsetX));
+                _dragDrawX = Math.Max(0.5f, Math.Min(maxDragX + 2f, e.X - _dragOffsetX));
                 float dragCenter = _dragDrawX + sw * 0.5f;
                 float midBetween0And1 = (GetSlotRect(0).Right + GetSlotRect(1).Left) * 0.5f;
 
@@ -1064,7 +1122,7 @@ namespace P22Display
                 chevPen.EndCap = LineCap.Round;
                 for (int i = 0; i < 2; i++)
                 {
-                    float cx = 3f + (i + 1) * sw + i * gap + gap * 0.5f;
+                    float cx = 0.5f + (i + 1) * sw + i * gap + gap * 0.5f;
                     float cy = Height * 0.5f;
                     g.DrawLine(chevPen, cx - 2.5f, cy - 4f, cx + 2.5f, cy);
                     g.DrawLine(chevPen, cx + 2.5f, cy, cx - 2.5f, cy + 4f);
@@ -1076,8 +1134,8 @@ namespace P22Display
                 var r = GetSlotRect(i);
                 if (i == _dragIndex)
                 {
-                    using (var p = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 7f))
-                    using (var pen = new Pen(Color.FromArgb(72, 72, 82), 1.1f))
+                    using (var p = UiUtil.RoundedRect(r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl))
+                    using (var pen = new Pen(UiTheme.BorderControlHover, 1.1f))
                     {
                         pen.DashStyle = DashStyle.Dash;
                         g.DrawPath(pen, p);
@@ -1090,7 +1148,7 @@ namespace P22Display
 
             if (_dragIndex >= 0)
             {
-                var dragRect = new RectangleF(_dragDrawX, 1f, sw, Height - 2f);
+                var dragRect = new RectangleF(_dragDrawX, 0.5f, sw, Height - 1.5f);
                 DrawChip(g, dragRect, _dragIndex, _order[_dragIndex], true, true, false);
             }
         }
@@ -1098,22 +1156,22 @@ namespace P22Display
         private void DrawChip(Graphics g, RectangleF r, int rankIndex, string key, bool hover, bool dragging, bool locked)
         {
             Color bg = locked
-                ? Color.FromArgb(25, 25, 28)
-                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(46, 46, 54) : (hover ? Color.FromArgb(42, 42, 48) : Color.FromArgb(32, 32, 37))));
+                ? Color.FromArgb(24, 24, 27)
+                : (dragging ? UiTheme.Accent : (rankIndex == 0 ? Color.FromArgb(44, 44, 52) : (hover ? UiTheme.BgControlHover : UiTheme.BgControl)));
             Color bd = locked
-                ? Color.FromArgb(44, 44, 50)
-                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(145, 145, 158) : (hover ? Color.FromArgb(95, 95, 108) : Color.FromArgb(56, 56, 64))));
+                ? UiTheme.BorderCard
+                : (dragging ? UiTheme.Accent : (rankIndex == 0 ? Color.FromArgb(145, 145, 158) : (hover ? UiTheme.BorderControlHover : UiTheme.BorderControl)));
             Color tc = locked
-                ? Color.FromArgb(128, 128, 138)
-                : (dragging ? Color.FromArgb(14, 14, 16) : Color.FromArgb(240, 240, 244));
+                ? UiTheme.TextDim
+                : (dragging ? UiTheme.AccentText : UiTheme.TextPrimary);
             Color badgeBg = locked
-                ? Color.FromArgb(42, 42, 48)
-                : (dragging ? Color.FromArgb(24, 24, 28) : (rankIndex == 0 ? Color.FromArgb(244, 244, 245) : Color.FromArgb(62, 62, 70)));
+                ? Color.FromArgb(40, 40, 46)
+                : (dragging ? Color.FromArgb(24, 24, 28) : (rankIndex == 0 ? UiTheme.Accent : Color.FromArgb(62, 62, 70)));
             Color badgeTc = locked
-                ? Color.FromArgb(128, 128, 138)
-                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(14, 14, 16) : Color.FromArgb(212, 212, 220)));
+                ? UiTheme.TextDim
+                : (dragging ? UiTheme.Accent : (rankIndex == 0 ? UiTheme.AccentText : Color.FromArgb(212, 212, 220)));
 
-            using (var p = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 7f))
+            using (var p = UiUtil.RoundedRect(r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl))
             using (var fill = new SolidBrush(bg))
             using (var pen = new Pen(bd, dragging ? 1.4f : 1f))
             {

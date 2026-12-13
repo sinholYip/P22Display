@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("P22 Display 安装程序")]
 [assembly: AssemblyDescription("MSI MPG CORELIQUID P22 同屏显示工具安装向导")]
 [assembly: AssemblyProduct("P22 Display Setup")]
-[assembly: AssemblyVersion("2.0.2.0")]
-[assembly: AssemblyFileVersion("2.0.2.0")]
+[assembly: AssemblyVersion("2.0.3.0")]
+[assembly: AssemblyFileVersion("2.0.3.0")]
 
 namespace P22Setup
 {
@@ -79,7 +79,7 @@ namespace P22Setup
     static class InstallerEngine
     {
         public const string AppName = "P22 Display";
-        public const string AppVersion = "2.0.2.0";
+        public const string AppVersion = "2.0.3.0";
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const string RegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P22Display";
 
@@ -316,38 +316,70 @@ namespace P22Setup
         }
     }
 
+    static class SetupTheme
+    {
+        public const int RadiusCard = 12;
+        public const int RadiusControl = 8;
+
+        public static readonly Color BgWindow = Color.FromArgb(12, 12, 13);
+        public static readonly Color BgCard = Color.FromArgb(22, 22, 24);
+        public static readonly Color BgSubtle = Color.FromArgb(28, 28, 32);
+        public static readonly Color BgControl = Color.FromArgb(34, 34, 39);
+        public static readonly Color BgControlHover = Color.FromArgb(46, 46, 53);
+        public static readonly Color BgControlPressed = Color.FromArgb(54, 54, 62);
+        public static readonly Color BorderCard = Color.FromArgb(40, 40, 45);
+        public static readonly Color BorderControl = Color.FromArgb(56, 56, 64);
+        public static readonly Color BorderControlHover = Color.FromArgb(82, 82, 94);
+        public static readonly Color Accent = Color.FromArgb(244, 244, 245);
+        public static readonly Color AccentHover = Color.FromArgb(222, 222, 228);
+        public static readonly Color AccentText = Color.FromArgb(14, 14, 16);
+        public static readonly Color TextPrimary = Color.FromArgb(244, 244, 245);
+        public static readonly Color TextSecondary = Color.FromArgb(164, 164, 174);
+        public static readonly Color TextDim = Color.FromArgb(115, 115, 126);
+    }
+
     sealed class MonoCard : Panel
     {
-        public MonoCard() { DoubleBuffered = true; BackColor = Color.FromArgb(12, 12, 13); }
+        public Color FillColor = SetupTheme.BgCard;
+        public Color BorderColor = SetupTheme.BorderCard;
+        public int Radius = SetupTheme.RadiusCard;
+
+        public MonoCard() { DoubleBuffered = true; BackColor = SetupTheme.BgWindow; }
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var bg = new SolidBrush(Color.FromArgb(12, 12, 13))) e.Graphics.FillRectangle(bg, ClientRectangle);
-            using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 12f))
-            using (var fill = new SolidBrush(Color.FromArgb(22, 22, 24)))
-            using (var pen = new Pen(Color.FromArgb(42, 42, 46), 1f)) { e.Graphics.FillPath(fill, p); e.Graphics.DrawPath(pen, p); }
+            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : SetupTheme.BgWindow))
+                e.Graphics.FillRectangle(bg, ClientRectangle);
+            using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
+            using (var fill = new SolidBrush(FillColor))
+            using (var pen = new Pen(BorderColor, 1f)) { e.Graphics.FillPath(fill, p); e.Graphics.DrawPath(pen, p); }
         }
     }
 
     sealed class MonoBtn : Control
     {
-        public Color NormalBg = Color.FromArgb(36, 36, 40);
-        public Color HoverBg = Color.FromArgb(50, 50, 56);
-        public Color BorderCol = Color.FromArgb(56, 56, 62);
-        public Color TextCol = Color.FromArgb(244, 244, 245);
-        private bool _hover;
+        public Color NormalBg = SetupTheme.BgControl;
+        public Color HoverBg = SetupTheme.BgControlHover;
+        public Color BorderCol = SetupTheme.BorderControl;
+        public Color HoverBorderCol = SetupTheme.BorderControlHover;
+        public Color TextCol = SetupTheme.TextPrimary;
+        public int Radius = SetupTheme.RadiusControl;
+        private bool _hover, _down;
         public MonoBtn() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 9f); }
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            Color bg = !Enabled ? Color.FromArgb(30, 30, 34) : (_hover ? HoverBg : NormalBg);
-            Color tc = !Enabled ? Color.FromArgb(100, 100, 108) : TextCol;
-            using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, 8f))
+            Color bg = !Enabled ? SetupTheme.BgSubtle : (_down ? (NormalBg == SetupTheme.Accent ? SetupTheme.AccentHover : SetupTheme.BgControlPressed) : (_hover ? HoverBg : NormalBg));
+            Color bd = !Enabled ? SetupTheme.BorderCard : (_hover && BorderCol == SetupTheme.BorderControl ? HoverBorderCol : BorderCol);
+            Color tc = !Enabled ? SetupTheme.TextDim : TextCol;
+            using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
             using (var f = new SolidBrush(bg))
-            using (var pen = new Pen(BorderCol, 1f)) { e.Graphics.FillPath(f, p); e.Graphics.DrawPath(pen, p); }
+            using (var pen = new Pen(bd, 1f)) { e.Graphics.FillPath(f, p); e.Graphics.DrawPath(pen, p); }
             using (var tb = new SolidBrush(tc)) e.Graphics.DrawString(Text, Font, tb, new RectangleF(0, 0, Width, Height), DrawUtil.SfCenter);
         }
     }
@@ -442,25 +474,25 @@ namespace P22Setup
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             // Header
-            var badge = new LogoBadge { Location = new Point(24, 22), BackColor = BackColor };
+            var badge = new LogoBadge { Location = new Point(22, 22), BackColor = BackColor };
             Controls.Add(badge);
 
             Controls.Add(new Label
             {
                 Text = "P22 Display",
                 Font = new Font("Segoe UI", 16f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(244, 244, 245),
-                Location = new Point(82, 20),
+                ForeColor = SetupTheme.TextPrimary,
+                Location = new Point(80, 20),
                 Size = new Size(300, 28)
             });
 
             Controls.Add(new Label
             {
-                Text = "v2.0.2  ·  MPG CORELIQUID P22 多表盘 / 音频频谱 / 黑胶音乐 / 场景联动",
+                Text = "v2.0.3  ·  MPG CORELIQUID P22 多表盘 / 音频频谱 / 黑胶音乐 / 场景联动",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                ForeColor = Color.FromArgb(130, 130, 140),
-                Location = new Point(84, 50),
-                Size = new Size(440, 20)
+                ForeColor = SetupTheme.TextDim,
+                Location = new Point(82, 50),
+                Size = new Size(436, 20)
             });
 
             // Main Options Card
@@ -471,31 +503,42 @@ namespace P22Setup
             {
                 Text = "安装位置",
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(228, 228, 231),
-                BackColor = Color.FromArgb(22, 22, 24),
+                ForeColor = SetupTheme.TextPrimary,
+                BackColor = SetupTheme.BgCard,
                 Location = new Point(20, 16),
                 Size = new Size(100, 20)
             });
 
+            var dirWrap = new MonoCard
+            {
+                Location = new Point(20, 40),
+                Size = new Size(370, 30),
+                FillColor = SetupTheme.BgSubtle,
+                BorderColor = SetupTheme.BorderControl,
+                Radius = SetupTheme.RadiusControl,
+                BackColor = SetupTheme.BgCard
+            };
+            card.Controls.Add(dirWrap);
+
             _txtDir = new TextBox
             {
                 Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "P22Display"),
-                Location = new Point(20, 42),
-                Size = new Size(376, 28),
-                BackColor = Color.FromArgb(30, 30, 34),
-                ForeColor = Color.FromArgb(244, 244, 245),
-                BorderStyle = BorderStyle.FixedSingle,
+                Location = new Point(10, 6),
+                Size = new Size(350, 20),
+                BackColor = SetupTheme.BgSubtle,
+                ForeColor = SetupTheme.TextPrimary,
+                BorderStyle = BorderStyle.None,
                 Font = new Font("Segoe UI", 9.5f)
             };
-            card.Controls.Add(_txtDir);
+            dirWrap.Controls.Add(_txtDir);
 
             _btnBrowse = new MonoBtn
             {
                 Text = "浏览...",
-                Location = new Point(404, 41),
-                Size = new Size(72, 26),
+                Location = new Point(398, 40),
+                Size = new Size(78, 30),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                BackColor = Color.FromArgb(22, 22, 24)
+                BackColor = SetupTheme.BgCard
             };
             _btnBrowse.Click += (s, e) => BrowseFolder();
             card.Controls.Add(_btnBrowse);
@@ -504,13 +547,13 @@ namespace P22Setup
             {
                 Location = new Point(20, 82),
                 Size = new Size(456, 1),
-                BackColor = Color.FromArgb(42, 42, 46)
+                BackColor = SetupTheme.BorderCard
             });
 
-            _togAutoStart = new MonoToggle { Text = "开机静默自启动（计划任务无弹窗，推荐）", Checked = true, Location = new Point(20, 96), Size = new Size(440, 26), BackColor = Color.FromArgb(22, 22, 24) };
-            _togDesktop = new MonoToggle { Text = "创建桌面快捷方式", Checked = true, Location = new Point(20, 128), Size = new Size(210, 26), BackColor = Color.FromArgb(22, 22, 24) };
-            _togStartMenu = new MonoToggle { Text = "创建开始菜单快捷方式", Checked = true, Location = new Point(244, 128), Size = new Size(220, 26), BackColor = Color.FromArgb(22, 22, 24) };
-            _togLaunch = new MonoToggle { Text = "安装完成后立即启动 P22 Display", Checked = true, Location = new Point(20, 160), Size = new Size(440, 26), BackColor = Color.FromArgb(22, 22, 24) };
+            _togAutoStart = new MonoToggle { Text = "开机静默自启动（计划任务无弹窗，推荐）", Checked = true, Location = new Point(20, 96), Size = new Size(456, 26), BackColor = SetupTheme.BgCard };
+            _togDesktop = new MonoToggle { Text = "创建桌面快捷方式", Checked = true, Location = new Point(20, 128), Size = new Size(220, 26), BackColor = SetupTheme.BgCard };
+            _togStartMenu = new MonoToggle { Text = "创建开始菜单快捷方式", Checked = true, Location = new Point(252, 128), Size = new Size(224, 26), BackColor = SetupTheme.BgCard };
+            _togLaunch = new MonoToggle { Text = "安装完成后立即启动 P22 Display", Checked = true, Location = new Point(20, 160), Size = new Size(456, 26), BackColor = SetupTheme.BgCard };
             card.Controls.Add(_togAutoStart);
             card.Controls.Add(_togDesktop);
             card.Controls.Add(_togStartMenu);
@@ -520,35 +563,35 @@ namespace P22Setup
             {
                 Text = "用户配置与方案将独立保存在 LocalAppData，升级不丢失、卸载可清理",
                 Font = new Font("Microsoft YaHei UI", 7.8f),
-                ForeColor = Color.FromArgb(113, 113, 122),
-                BackColor = Color.FromArgb(22, 22, 24),
+                ForeColor = SetupTheme.TextDim,
+                BackColor = SetupTheme.BgCard,
                 Location = new Point(20, 198),
                 Size = new Size(456, 18)
             });
 
-            // Progress & status
+            // Progress & status (aligned 22..518 with card above)
             _lblStatus = new Label
             {
                 Text = "准备就绪，点击「立即安装」开始。",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                ForeColor = Color.FromArgb(161, 161, 170),
-                Location = new Point(24, 330),
-                Size = new Size(492, 20)
+                ForeColor = SetupTheme.TextSecondary,
+                Location = new Point(22, 330),
+                Size = new Size(496, 20)
             };
             Controls.Add(_lblStatus);
 
-            _progress = new MonoProgress { Location = new Point(24, 354), Size = new Size(492, 8), Value = previewMode ? 0 : 0, BackColor = BackColor };
+            _progress = new MonoProgress { Location = new Point(22, 354), Size = new Size(496, 8), Value = previewMode ? 0 : 0, BackColor = BackColor };
             Controls.Add(_progress);
 
             _btnInstall = new MonoBtn
             {
                 Text = "立即安装",
-                Location = new Point(304, 374),
-                Size = new Size(120, 34),
-                NormalBg = Color.FromArgb(244, 244, 245),
-                HoverBg = Color.FromArgb(218, 218, 224),
-                BorderCol = Color.FromArgb(244, 244, 245),
-                TextCol = Color.FromArgb(14, 14, 16),
+                Location = new Point(302, 374),
+                Size = new Size(122, 34),
+                NormalBg = SetupTheme.Accent,
+                HoverBg = SetupTheme.AccentHover,
+                BorderCol = SetupTheme.Accent,
+                TextCol = SetupTheme.AccentText,
                 Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
                 BackColor = BackColor
             };
@@ -559,7 +602,7 @@ namespace P22Setup
             {
                 Text = "取消",
                 Location = new Point(432, 374),
-                Size = new Size(84, 34),
+                Size = new Size(86, 34),
                 BackColor = BackColor
             };
             _btnClose.Click += (s, e) => Close();

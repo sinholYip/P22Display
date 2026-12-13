@@ -19,16 +19,16 @@ namespace P22Display
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
 
-        private static readonly Color BgWindow = Color.FromArgb(12, 12, 13);
-        private static readonly Color BgCard = Color.FromArgb(22, 22, 24);
-        private static readonly Color BgSubtle = Color.FromArgb(30, 30, 34);
-        private static readonly Color BgHover = Color.FromArgb(46, 46, 52);
-        private static readonly Color BorderHair = Color.FromArgb(42, 42, 46);
-        private static readonly Color TextPrimary = Color.FromArgb(244, 244, 245);
-        private static readonly Color TextSecondary = Color.FromArgb(161, 161, 170);
-        private static readonly Color TextDim = Color.FromArgb(113, 113, 122);
-        private static readonly Color StatusOk = Color.FromArgb(74, 222, 128);
-        private static readonly Color StatusErr = Color.FromArgb(248, 113, 113);
+        private static readonly Color BgWindow = UiTheme.BgWindow;
+        private static readonly Color BgCard = UiTheme.BgCard;
+        private static readonly Color BgSubtle = UiTheme.BgSubtle;
+        private static readonly Color BgHover = UiTheme.BgControlHover;
+        private static readonly Color BorderHair = UiTheme.BorderCard;
+        private static readonly Color TextPrimary = UiTheme.TextPrimary;
+        private static readonly Color TextSecondary = UiTheme.TextSecondary;
+        private static readonly Color TextDim = UiTheme.TextDim;
+        private static readonly Color StatusOk = UiTheme.StatusOk;
+        private static readonly Color StatusErr = UiTheme.StatusErr;
 
         private readonly string _appDir;
         private readonly string _configPath;
@@ -406,7 +406,7 @@ namespace P22Display
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.0.2 — 同屏控制面板";
+            Text = "P22 Display v2.0.3 — 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -471,10 +471,10 @@ namespace P22Display
             var statCard = new RoundedCard
             {
                 Location = new Point(24, 356),
-                Size = new Size(304, 102),
+                Size = new Size(304, 104),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
-                Radius = 10
+                Radius = UiTheme.RadiusControl
             };
             leftCard.Controls.Add(statCard);
 
@@ -484,7 +484,7 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
                 ForeColor = TextSecondary,
                 BackColor = BgSubtle,
-                Location = new Point(12, 12),
+                Location = new Point(12, 13),
                 Size = new Size(280, 20),
                 TextAlign = ContentAlignment.MiddleCenter
             };
@@ -496,7 +496,7 @@ namespace P22Display
                 Font = new Font("Bahnschrift", 15f, FontStyle.Bold),
                 ForeColor = TextPrimary,
                 BackColor = BgSubtle,
-                Location = new Point(12, 37),
+                Location = new Point(12, 38),
                 Size = new Size(280, 28),
                 TextAlign = ContentAlignment.MiddleCenter
             };
@@ -508,7 +508,7 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 7.8f),
                 ForeColor = TextDim,
                 BackColor = BgSubtle,
-                Location = new Point(12, 70),
+                Location = new Point(12, 71),
                 Size = new Size(280, 20),
                 TextAlign = ContentAlignment.MiddleCenter,
                 AutoEllipsis = true
@@ -518,7 +518,7 @@ namespace P22Display
             _btnScreenToggle = new MonoButton
             {
                 Text = "屏幕：开启中",
-                Location = new Point(24, 476),
+                Location = new Point(24, 480),
                 Size = new Size(146, 44),
                 Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
                 BackColor = BgCard
@@ -529,7 +529,7 @@ namespace P22Display
             var btnQuickRot = new MonoButton
             {
                 Text = "旋转 90°",
-                Location = new Point(182, 476),
+                Location = new Point(182, 480),
                 Size = new Size(146, 44),
                 Font = new Font("Microsoft YaHei UI", 9.5f),
                 BackColor = BgCard
@@ -605,16 +605,16 @@ namespace P22Display
                 Text = "+ 保存当前方案",
                 Location = new Point(752, 9),
                 Size = new Size(112, 26),
-                NormalBg = Color.FromArgb(244, 244, 245),
-                HoverBg = Color.FromArgb(218, 218, 224),
-                BorderColor = Color.FromArgb(244, 244, 245),
-                TextColor = Color.FromArgb(14, 14, 16),
+                NormalBg = UiTheme.Accent,
+                HoverBg = UiTheme.AccentHover,
+                BorderColor = UiTheme.Accent,
+                TextColor = UiTheme.AccentText,
                 Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold),
-                Radius = 6,
                 BackColor = BgCard
             };
             btnSavePreset.Click += (s, e) => PromptSavePreset();
             cardGallery.Controls.Add(btnSavePreset);
+            btnSavePreset.BringToFront();
 
             _presetGallery = new PresetGalleryControl
             {
@@ -642,8 +642,8 @@ namespace P22Display
             page.Controls.Add(cardDisp);
             AddCardTitle(cardDisp, "显示控制");
 
-            AddFieldLabel(cardDisp, "亮度", 20, 41);
-            _sldBrightness = new MonoSlider { Location = new Point(88, 40), Size = new Size(358, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "亮度", 20, 41, 68);
+            _sldBrightness = new MonoSlider { Location = new Point(92, 40), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
             _sldBrightness.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -651,16 +651,15 @@ namespace P22Display
                 ApplyChange(c => { c.Brightness = _sldBrightness.Value; if (c.Brightness > 0) c.ScreenOn = true; });
             };
             cardDisp.Controls.Add(_sldBrightness);
+            _lblBrightnessVal = AddValueLabel(cardDisp, "99%", 446, 41, 50, TextPrimary);
 
-            _lblBrightnessVal = AddValueLabel(cardDisp, "99%", 450, 41, 46, TextPrimary);
-
-            AddFieldLabel(cardDisp, "旋转", 20, 75);
-            _segRotation = new MonoSegmented { Location = new Point(88, 72), Size = new Size(408, 29), Items = new[] { "0° 默认", "90°", "180°", "270°" }, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "旋转", 20, 75, 68);
+            _segRotation = new MonoSegmented { Location = new Point(92, 72), Size = new Size(404, 28), Items = new[] { "0° 默认", "90°", "180°", "270°" }, BackColor = BgCard };
             _segRotation.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.Rotation = _segRotation.SelectedIndex); };
             cardDisp.Controls.Add(_segRotation);
 
-            AddFieldLabel(cardDisp, "刷新", 20, 110);
-            _segRefresh = new MonoSegmented { Location = new Point(88, 107), Size = new Size(408, 29), Items = new[] { "0.3s 极速", "0.5s 推荐", "1.0s 标准", "2.0s 节能" }, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "刷新", 20, 110, 68);
+            _segRefresh = new MonoSegmented { Location = new Point(92, 107), Size = new Size(404, 28), Items = new[] { "0.3s 极速", "0.5s 推荐", "1.0s 标准", "2.0s 节能" }, BackColor = BgCard };
             _segRefresh.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -674,63 +673,63 @@ namespace P22Display
             page.Controls.Add(cardStyle);
             AddCardTitle(cardStyle, "画面元素与配色");
 
-            _togShowDate = CreateToggle(cardStyle, "显示日期与星期", 20, 40, 225, v => ApplyChange(c => c.ShowDate = v));
+            _togShowDate = CreateToggle(cardStyle, "显示日期与星期", 20, 40, 228, v => ApplyChange(c => c.ShowDate = v));
             _togShowSeconds = CreateToggle(cardStyle, "显示秒数 (HH:mm:ss)", 268, 40, 228, v => ApplyChange(c => c.ShowSeconds = v));
-            _togShowRing = CreateToggle(cardStyle, "外圈装饰光环", 20, 70, 225, v => ApplyChange(c => c.ShowRing = v));
-            _togShowBars = CreateToggle(cardStyle, "温度 / 负载进度条", 268, 70, 228, v => ApplyChange(c => c.ShowTempBars = v));
-            _togDynamicTemp = CreateToggle(cardStyle, "高温变色 (≥60°C)", 20, 100, 225, v => ApplyChange(c => c.DynamicTempColor = v));
-            _togSleepMode = CreateToggle(cardStyle, "待机保持开机动画", 268, 100, 228, v => ApplyChange(c => c.SleepMode = v ? 1 : 0));
+            _togShowRing = CreateToggle(cardStyle, "外圈装饰光环", 20, 69, 228, v => ApplyChange(c => c.ShowRing = v));
+            _togShowBars = CreateToggle(cardStyle, "温度 / 负载进度条", 268, 69, 228, v => ApplyChange(c => c.ShowTempBars = v));
+            _togDynamicTemp = CreateToggle(cardStyle, "高温变色 (≥60°C)", 20, 98, 228, v => ApplyChange(c => c.DynamicTempColor = v));
+            _togSleepMode = CreateToggle(cardStyle, "待机保持开机动画", 268, 98, 228, v => ApplyChange(c => c.SleepMode = v ? 1 : 0));
 
-            AddHairline(cardStyle, 20, 134, rw - 40);
+            AddHairline(cardStyle, 20, 132, rw - 40);
 
-            AddFieldLabel(cardStyle, "字体", 20, 146);
-            _ddFont = new MonoDropdown { Location = new Point(70, 143), Size = new Size(210, 28), BackColor = BgCard };
+            AddFieldLabel(cardStyle, "字体", 20, 145, 68);
+            _ddFont = new MonoDropdown { Location = new Point(92, 142), Size = new Size(196, 28), BackColor = BgCard };
             _ddFont.SetItems(GetPreferredFonts());
             _ddFont.SelectedChanged += (s, e) => { if (!_updatingUi && !string.IsNullOrEmpty(_ddFont.SelectedItem)) ApplyChange(c => c.FontFamily = _ddFont.SelectedItem); };
             cardStyle.Controls.Add(_ddFont);
 
-            var btnMonoPreset = new MonoButton { Text = "黑白灰预设", Location = new Point(292, 143), Size = new Size(98, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnMonoPreset = new MonoButton { Text = "黑白灰预设", Location = new Point(296, 142), Size = new Size(96, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnMonoPreset.Click += (s, e) => ApplyMonoPreset();
             cardStyle.Controls.Add(btnMonoPreset);
 
-            var btnColorPreset = new MonoButton { Text = "青紫预设", Location = new Point(398, 143), Size = new Size(98, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnColorPreset = new MonoButton { Text = "青紫预设", Location = new Point(400, 142), Size = new Size(96, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnColorPreset.Click += (s, e) => ApplyAccentPreset();
             cardStyle.Controls.Add(btnColorPreset);
 
-            _chipTime = CreateChip(cardStyle, "时间颜色", 20, 179, () => PickColor(c => c.TimeColor, (c, h) => c.TimeColor = h));
-            _chipDate = CreateChip(cardStyle, "日期颜色", 142, 179, () => PickColor(c => c.DateColor, (c, h) => c.DateColor = h));
-            _chipCpu = CreateChip(cardStyle, "CPU 颜色", 264, 179, () => PickColor(c => c.CpuLabelColor, (c, h) => c.CpuLabelColor = h));
-            _chipGpu = CreateChip(cardStyle, "GPU 颜色", 386, 179, () => PickColor(c => c.GpuLabelColor, (c, h) => c.GpuLabelColor = h));
+            _chipTime = CreateChip(cardStyle, "时间颜色", 20, 179, () => PickColor(c => c.TimeColor, (c, h) => c.TimeColor = h), 113);
+            _chipDate = CreateChip(cardStyle, "日期颜色", 141, 179, () => PickColor(c => c.DateColor, (c, h) => c.DateColor = h), 113);
+            _chipCpu = CreateChip(cardStyle, "CPU 颜色", 262, 179, () => PickColor(c => c.CpuLabelColor, (c, h) => c.CpuLabelColor = h), 113);
+            _chipGpu = CreateChip(cardStyle, "GPU 颜色", 383, 179, () => PickColor(c => c.GpuLabelColor, (c, h) => c.GpuLabelColor = h), 113);
 
             // Card 3: System (y=388, h=114)
             var cardSys = new RoundedCard { Location = new Point(0, 388), Size = new Size(rw, 114) };
             page.Controls.Add(cardSys);
             AddCardTitle(cardSys, "系统与运行");
 
-            _togAutoStart = CreateToggle(cardSys, "开机静默自启（无弹窗）", 20, 40, 225, v => SetAutoStart(v));
+            _togAutoStart = CreateToggle(cardSys, "开机静默自启（无弹窗）", 20, 40, 228, v => SetAutoStart(v));
             _togMinToTray = CreateToggle(cardSys, "关闭窗口最小化到托盘", 268, 40, 228, v => ApplyChange(c => c.MinimizeToTray = v));
 
-            var btnCfg = new MonoButton { Text = "打开配置", Location = new Point(20, 74), Size = new Size(108, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnCfg = new MonoButton { Text = "打开配置", Location = new Point(20, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnCfg.Click += (s, e) => { try { Process.Start("notepad.exe", _configPath); } catch { } };
             cardSys.Controls.Add(btnCfg);
 
-            var btnOpenDir = new MonoButton { Text = "方案目录", Location = new Point(136, 74), Size = new Size(108, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnOpenDir = new MonoButton { Text = "方案目录", Location = new Point(141, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnOpenDir.Click += (s, e) => { try { Process.Start("explorer.exe", PresetManager.GetPresetsDir(_appDir)); } catch { } };
             cardSys.Controls.Add(btnOpenDir);
 
-            var btnHide = new MonoButton { Text = "隐藏到托盘", Location = new Point(252, 74), Size = new Size(116, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnHide = new MonoButton { Text = "隐藏到托盘", Location = new Point(262, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnHide.Click += (s, e) => Hide();
             cardSys.Controls.Add(btnHide);
 
             var btnExit = new MonoButton
             {
                 Text = "完全退出",
-                Location = new Point(376, 74),
-                Size = new Size(120, 28),
-                NormalBg = Color.FromArgb(46, 30, 30),
-                HoverBg = Color.FromArgb(72, 36, 36),
-                BorderColor = Color.FromArgb(80, 44, 44),
-                TextColor = Color.FromArgb(248, 180, 180),
+                Location = new Point(383, 74),
+                Size = new Size(113, 28),
+                NormalBg = UiTheme.DangerBg,
+                HoverBg = UiTheme.DangerHover,
+                BorderColor = UiTheme.DangerBorder,
+                TextColor = UiTheme.DangerText,
                 Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                 BackColor = BgCard
             };
@@ -770,8 +769,8 @@ namespace P22Display
                 _dialBtns[i] = b;
             }
 
-            // Card 2: Custom Font Scale & Element Position (y=158, h=222)
-            var cardPos = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 222) };
+            // Card 2: Custom Font Scale & Element Position (y=158, h=220)
+            var cardPos = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 220) };
             page.Controls.Add(cardPos);
             AddCardTitle(cardPos, "自定义字号与元素位置", 360);
 
@@ -779,9 +778,8 @@ namespace P22Display
             {
                 Text = "重置默认",
                 Location = new Point(416, 10),
-                Size = new Size(80, 24),
-                Font = new Font("Microsoft YaHei UI", 8f),
-                Radius = 6,
+                Size = new Size(80, 26),
+                Font = new Font("Microsoft YaHei UI", 8.2f),
                 BackColor = BgCard
             };
             btnResetPos.Click += (s, e) =>
@@ -792,8 +790,8 @@ namespace P22Display
             cardPos.Controls.Add(btnResetPos);
             btnResetPos.BringToFront();
 
-            AddFieldLabel(cardPos, "时间字号", 20, 48, 72);
-            _sldTimeScale = new MonoSlider { Location = new Point(98, 47), Size = new Size(344, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
+            AddFieldLabel(cardPos, "时间字号", 20, 48, 68);
+            _sldTimeScale = new MonoSlider { Location = new Point(92, 47), Size = new Size(348, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
             _sldTimeScale.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -803,8 +801,8 @@ namespace P22Display
             cardPos.Controls.Add(_sldTimeScale);
             _lblTimeScaleVal = AddValueLabel(cardPos, "100%", 446, 48, 50, TextPrimary);
 
-            AddFieldLabel(cardPos, "时间位置", 20, 88, 72);
-            _sldTimeY = new MonoSlider { Location = new Point(98, 87), Size = new Size(344, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
+            AddFieldLabel(cardPos, "时间位置", 20, 88, 68);
+            _sldTimeY = new MonoSlider { Location = new Point(92, 87), Size = new Size(348, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
             _sldTimeY.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -814,8 +812,8 @@ namespace P22Display
             cardPos.Controls.Add(_sldTimeY);
             _lblTimeYVal = AddValueLabel(cardPos, "0px", 446, 88, 50, TextSecondary);
 
-            AddFieldLabel(cardPos, "数据字号", 20, 128, 72);
-            _sldTempScale = new MonoSlider { Location = new Point(98, 127), Size = new Size(344, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
+            AddFieldLabel(cardPos, "数据字号", 20, 128, 68);
+            _sldTempScale = new MonoSlider { Location = new Point(92, 127), Size = new Size(348, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
             _sldTempScale.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -825,8 +823,8 @@ namespace P22Display
             cardPos.Controls.Add(_sldTempScale);
             _lblTempScaleVal = AddValueLabel(cardPos, "100%", 446, 128, 50, TextPrimary);
 
-            AddFieldLabel(cardPos, "数据位置", 20, 168, 72);
-            _sldTempY = new MonoSlider { Location = new Point(98, 167), Size = new Size(344, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
+            AddFieldLabel(cardPos, "数据位置", 20, 168, 68);
+            _sldTempY = new MonoSlider { Location = new Point(92, 167), Size = new Size(348, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
             _sldTempY.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -836,8 +834,8 @@ namespace P22Display
             cardPos.Controls.Add(_sldTempY);
             _lblTempYVal = AddValueLabel(cardPos, "0px", 446, 168, 50, TextSecondary);
 
-            // Card 3: Dial Info Card (y=392, h=110)
-            var cardInfo = new RoundedCard { Location = new Point(0, 392), Size = new Size(rw, 110) };
+            // Card 3: Dial Info Card (y=390, h=112)
+            var cardInfo = new RoundedCard { Location = new Point(0, 390), Size = new Size(rw, 112) };
             page.Controls.Add(cardInfo);
             AddCardTitle(cardInfo, "当前表盘说明");
 
@@ -848,9 +846,11 @@ namespace P22Display
                 ForeColor = TextSecondary,
                 BackColor = BgCard,
                 Location = new Point(20, 38),
-                Size = new Size(476, 40)
+                Size = new Size(476, 36)
             };
             cardInfo.Controls.Add(_lblDialDesc);
+
+            AddHairline(cardInfo, 20, 78, rw - 40);
 
             cardInfo.Controls.Add(new Label
             {
@@ -858,7 +858,7 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 7.8f),
                 ForeColor = TextDim,
                 BackColor = BgCard,
-                Location = new Point(20, 82),
+                Location = new Point(20, 86),
                 Size = new Size(476, 18)
             });
         }
@@ -876,21 +876,21 @@ namespace P22Display
                 Text = "选择图片 / GIF / MP4",
                 Location = new Point(20, 38),
                 Size = new Size(156, 28),
-                NormalBg = Color.FromArgb(244, 244, 245),
-                HoverBg = Color.FromArgb(218, 218, 224),
-                BorderColor = Color.FromArgb(244, 244, 245),
-                TextColor = Color.FromArgb(14, 14, 16),
+                NormalBg = UiTheme.Accent,
+                HoverBg = UiTheme.AccentHover,
+                BorderColor = UiTheme.Accent,
+                TextColor = UiTheme.AccentText,
                 Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
                 BackColor = BgCard
             };
             btnPickBg.Click += (s, e) => ChooseBackground();
             cardBg.Controls.Add(btnPickBg);
 
-            var btnClearBg = new MonoButton { Text = "默认背景", Location = new Point(182, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnClearBg = new MonoButton { Text = "默认背景", Location = new Point(184, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
             btnClearBg.Click += (s, e) => { ApplyChange(c => c.BackgroundImage = ""); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnClearBg);
 
-            var btnResetCrop = new MonoButton { Text = "重置裁剪", Location = new Point(262, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnResetCrop = new MonoButton { Text = "重置裁剪", Location = new Point(266, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
             btnResetCrop.Click += (s, e) => { ApplyChange(c => { c.BgZoom = 1f; c.BgOffsetX = 0f; c.BgOffsetY = 0f; }); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnResetCrop);
 
@@ -900,14 +900,15 @@ namespace P22Display
                 ForeColor = TextDim,
                 BackColor = BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.2f),
-                Location = new Point(344, 42),
-                Size = new Size(152, 20),
+                Location = new Point(348, 41),
+                Size = new Size(148, 22),
+                TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
             };
             cardBg.Controls.Add(_lblBgFile);
 
-            AddFieldLabel(cardBg, "压暗", 20, 76);
-            _sldBgDim = new MonoSlider { Location = new Point(88, 75), Size = new Size(354, 24), Minimum = 0, Maximum = 90, BackColor = BgCard };
+            AddFieldLabel(cardBg, "压暗", 20, 76, 68);
+            _sldBgDim = new MonoSlider { Location = new Point(92, 75), Size = new Size(348, 24), Minimum = 0, Maximum = 90, BackColor = BgCard };
             _sldBgDim.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -917,8 +918,8 @@ namespace P22Display
             cardBg.Controls.Add(_sldBgDim);
             _lblBgDimVal = AddValueLabel(cardBg, "40%", 446, 76, 50, TextSecondary);
 
-            AddFieldLabel(cardBg, "缩放", 20, 108);
-            _sldBgZoom = new MonoSlider { Location = new Point(88, 107), Size = new Size(354, 24), Minimum = 100, Maximum = 250, BackColor = BgCard };
+            AddFieldLabel(cardBg, "缩放", 20, 108, 68);
+            _sldBgZoom = new MonoSlider { Location = new Point(92, 107), Size = new Size(348, 24), Minimum = 100, Maximum = 250, BackColor = BgCard };
             _sldBgZoom.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -928,8 +929,9 @@ namespace P22Display
             cardBg.Controls.Add(_sldBgZoom);
             _lblBgZoomVal = AddValueLabel(cardBg, "100%", 446, 108, 50, TextPrimary);
 
-            AddFieldLabel(cardBg, "偏移 X", 20, 140);
-            _sldBgOffX = new MonoSlider { Location = new Point(88, 139), Size = new Size(146, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
+            // Perfectly symmetrical 2-column Pan X / Pan Y (232px + 12px gutter + 232px = 476px)
+            AddFieldLabel(cardBg, "偏移 X", 20, 140, 48);
+            _sldBgOffX = new MonoSlider { Location = new Point(70, 139), Size = new Size(138, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
             _sldBgOffX.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -937,10 +939,10 @@ namespace P22Display
                 ApplyChange(c => c.BgOffsetX = _sldBgOffX.Value / 100f);
             };
             cardBg.Controls.Add(_sldBgOffX);
-            _lblBgOffXVal = AddValueLabel(cardBg, "0%", 236, 140, 40, TextSecondary);
+            _lblBgOffXVal = AddValueLabel(cardBg, "0%", 210, 140, 42, TextSecondary);
 
-            AddFieldLabel(cardBg, "偏移 Y", 282, 140, 50);
-            _sldBgOffY = new MonoSlider { Location = new Point(332, 139), Size = new Size(122, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardBg, "偏移 Y", 264, 140, 48);
+            _sldBgOffY = new MonoSlider { Location = new Point(314, 139), Size = new Size(138, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
             _sldBgOffY.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -948,12 +950,12 @@ namespace P22Display
                 ApplyChange(c => c.BgOffsetY = _sldBgOffY.Value / 100f);
             };
             cardBg.Controls.Add(_sldBgOffY);
-            _lblBgOffYVal = AddValueLabel(cardBg, "0%", 456, 140, 40, TextSecondary);
+            _lblBgOffYVal = AddValueLabel(cardBg, "0%", 454, 140, 42, TextSecondary);
 
             AddHairline(cardBg, 20, 174, rw - 40);
 
-            AddFieldLabel(cardBg, "倍速", 20, 189);
-            _segMediaSpeed = new MonoSegmented { Location = new Point(88, 186), Size = new Size(408, 29), Items = new[] { "0.5x 慢放", "1.0x 原速", "1.5x 加速", "2.0x 极速" }, BackColor = BgCard };
+            AddFieldLabel(cardBg, "倍速", 20, 189, 68);
+            _segMediaSpeed = new MonoSegmented { Location = new Point(92, 186), Size = new Size(404, 28), Items = new[] { "0.5x 慢放", "1.0x 原速", "1.5x 加速", "2.0x 极速" }, BackColor = BgCard };
             _segMediaSpeed.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -962,8 +964,8 @@ namespace P22Display
             };
             cardBg.Controls.Add(_segMediaSpeed);
 
-            AddFieldLabel(cardBg, "帧率", 20, 227);
-            _segVideoFps = new MonoSegmented { Location = new Point(88, 224), Size = new Size(408, 29), Items = new[] { "10 FPS 省电", "15 FPS 标准", "18 FPS 推荐", "24 FPS 流畅" }, BackColor = BgCard };
+            AddFieldLabel(cardBg, "帧率", 20, 227, 68);
+            _segVideoFps = new MonoSegmented { Location = new Point(92, 224), Size = new Size(404, 28), Items = new[] { "10 FPS 省电", "15 FPS 标准", "18 FPS 推荐", "24 FPS 流畅" }, BackColor = BgCard };
             _segVideoFps.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -978,7 +980,7 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 7.8f),
                 ForeColor = TextDim,
                 BackColor = BgCard,
-                Location = new Point(20, 260),
+                Location = new Point(20, 259),
                 Size = new Size(476, 18)
             });
 
@@ -988,15 +990,15 @@ namespace P22Display
             AddCardTitle(cardAudio, "实时音频频谱与律动（WASAPI 系统音频捕获）");
 
             _togSpectrum = CreateToggle(cardAudio, "开启实时音频频谱 / 律动效果", 20, 42, 280, v => ApplyChange(c => c.AudioSpectrumEnabled = v));
-            _chipSpectrum = CreateChip(cardAudio, "频谱颜色", 386, 40, () => PickColor(c => c.SpectrumColor, (c, h) => c.SpectrumColor = h));
+            _chipSpectrum = CreateChip(cardAudio, "频谱颜色", 383, 41, () => PickColor(c => c.SpectrumColor, (c, h) => c.SpectrumColor = h), 113);
 
-            AddFieldLabel(cardAudio, "样式", 20, 82);
-            _segSpecStyle = new MonoSegmented { Location = new Point(88, 79), Size = new Size(408, 29), Items = new[] { "外圈放射频谱", "底部跳动柱状", "低音光环律动" }, BackColor = BgCard };
+            AddFieldLabel(cardAudio, "样式", 20, 82, 68);
+            _segSpecStyle = new MonoSegmented { Location = new Point(92, 79), Size = new Size(404, 28), Items = new[] { "外圈放射频谱", "底部跳动柱状", "低音光环律动" }, BackColor = BgCard };
             _segSpecStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.SpectrumStyle = _segSpecStyle.SelectedIndex); };
             cardAudio.Controls.Add(_segSpecStyle);
 
-            AddFieldLabel(cardAudio, "灵敏度", 20, 122);
-            _sldSpecSens = new MonoSlider { Location = new Point(88, 121), Size = new Size(354, 24), Minimum = 40, Maximum = 250, BackColor = BgCard };
+            AddFieldLabel(cardAudio, "灵敏度", 20, 122, 68);
+            _sldSpecSens = new MonoSlider { Location = new Point(92, 121), Size = new Size(348, 24), Minimum = 40, Maximum = 250, BackColor = BgCard };
             _sldSpecSens.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1006,14 +1008,16 @@ namespace P22Display
             cardAudio.Controls.Add(_sldSpecSens);
             _lblSpecSensVal = AddValueLabel(cardAudio, "120%", 446, 122, 50, TextPrimary);
 
+            AddHairline(cardAudio, 20, 155, rw - 40);
+
             _lblAudioStatus = new Label
             {
-                Text = "频谱关闭时自动暂停 WASAPI 捕获，零后台占用；可同时叠加于监控表盘与黑胶模式。",
-                Font = new Font("Microsoft YaHei UI", 8f),
+                Text = "频谱关闭时自动暂停 WASAPI 捕获，零后台占用；支持音箱/耳机切换自动重连。",
+                Font = new Font("Microsoft YaHei UI", 7.9f),
                 ForeColor = TextDim,
                 BackColor = BgCard,
-                Location = new Point(20, 160),
-                Size = new Size(476, 36)
+                Location = new Point(20, 165),
+                Size = new Size(476, 30)
             };
             cardAudio.Controls.Add(_lblAudioStatus);
         }
@@ -1021,23 +1025,23 @@ namespace P22Display
         // -------------------- TAB 3: 音乐与联动 --------------------
         private void BuildTab3MusicAuto(Panel page, int rw)
         {
-            // Card 1: SMTC Music Mode (y=0, h=194)
-            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 194) };
+            // Card 1: SMTC Music Mode (y=0, h=198)
+            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 198) };
             page.Controls.Add(cardMusic);
             AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）");
 
-            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 35, 232, v => ApplyChange(c => c.MusicAutoSwitch = v));
+            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 35, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
             _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 35, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
-            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 62, 232, v => ApplyChange(c => c.MusicSpinVinyl = v));
+            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 62, 228, v => ApplyChange(c => c.MusicSpinVinyl = v));
             _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 62, 228, v => ApplyChange(c => c.MusicShowProgress = v));
 
-            AddFieldLabel(cardMusic, "风格", 20, 93);
-            _segMusicStyle = new MonoSegmented { Location = new Point(88, 90), Size = new Size(408, 27), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "风格", 20, 94, 68);
+            _segMusicStyle = new MonoSegmented { Location = new Point(92, 91), Size = new Size(404, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
             _segMusicStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.MusicStyle = _segMusicStyle.SelectedIndex); };
             cardMusic.Controls.Add(_segMusicStyle);
 
-            AddFieldLabel(cardMusic, "暂停回切", 20, 127, 66);
-            _segMusicGrace = new MonoSegmented { Location = new Point(88, 124), Size = new Size(408, 27), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "暂停回切", 20, 128, 68);
+            _segMusicGrace = new MonoSegmented { Location = new Point(92, 125), Size = new Size(404, 28), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
             _segMusicGrace.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1046,28 +1050,39 @@ namespace P22Display
             };
             cardMusic.Controls.Add(_segMusicGrace);
 
+            var musicStatusPill = new RoundedCard
+            {
+                Location = new Point(20, 161),
+                Size = new Size(476, 26),
+                FillColor = BgSubtle,
+                BorderColor = BorderHair,
+                Radius = UiTheme.RadiusControl
+            };
+            cardMusic.Controls.Add(musicStatusPill);
+
             _lblMusicLive = new Label
             {
-                Text = "等待音乐播放（兼容网易云、QQ音乐、Spotify、酷狗、Apple Music 等）",
-                Font = new Font("Microsoft YaHei UI", 8.1f),
+                Text = "♫  等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）",
+                Font = new Font("Microsoft YaHei UI", 8f),
                 ForeColor = TextSecondary,
-                BackColor = BgCard,
-                Location = new Point(20, 160),
-                Size = new Size(476, 22),
+                BackColor = BgSubtle,
+                Location = new Point(10, 3),
+                Size = new Size(456, 20),
+                TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
             };
-            cardMusic.Controls.Add(_lblMusicLive);
+            musicStatusPill.Controls.Add(_lblMusicLive);
 
-            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=206, h=296)
-            var cardAuto = new RoundedCard { Location = new Point(0, 206), Size = new Size(rw, 296) };
+            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=210, h=292)
+            var cardAuto = new RoundedCard { Location = new Point(0, 210), Size = new Size(rw, 292) };
             page.Controls.Add(cardAuto);
-            AddCardTitle(cardAuto, "显示优先级、场景联动与夜间调光", 360);
+            AddCardTitle(cardAuto, "显示优先级、场景联动与夜间调光", 380);
 
-            AddFieldLabel(cardAuto, "拖拽优先级", 20, 39, 76);
+            AddFieldLabel(cardAuto, "优先级", 20, 39, 68);
             _priorityBar = new MonoPriorityBar
             {
-                Location = new Point(98, 35),
-                Size = new Size(398, 30),
+                Location = new Point(92, 36),
+                Size = new Size(404, 28),
                 BackColor = BgCard
             };
             _priorityBar.OrderChanged += (s, e) =>
@@ -1076,30 +1091,30 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_priorityBar);
 
-            AddFieldLabel(cardAuto, "息屏锁屏", 20, 74, 66);
-            _segLockAction = new MonoSegmented { Location = new Point(88, 71), Size = new Size(258, 27), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "息屏锁屏", 20, 74, 68);
+            _segLockAction = new MonoSegmented { Location = new Point(92, 71), Size = new Size(248, 28), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
             _segLockAction.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockDisplayAction = _segLockAction.SelectedIndex); };
             cardAuto.Controls.Add(_segLockAction);
 
-            _ddLockPreset = new MonoDropdown { Location = new Point(354, 71), Size = new Size(142, 27), BackColor = BgCard };
+            _ddLockPreset = new MonoDropdown { Location = new Point(348, 71), Size = new Size(148, 28), BackColor = BgCard };
             _ddLockPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockPresetName = _ddLockPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddLockPreset);
 
-            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 106, 260, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
-            _ddFsPreset = new MonoDropdown { Location = new Point(288, 105), Size = new Size(208, 27), BackColor = BgCard };
+            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 106, 250, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
+            _ddFsPreset = new MonoDropdown { Location = new Point(280, 105), Size = new Size(216, 28), BackColor = BgCard };
             _ddFsPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.FullscreenPresetName = _ddFsPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddFsPreset);
 
-            _togGameBlur = CreateToggle(cardAuto, "启动游戏时显示模糊游戏封面 / 图标背景（数据不变）", 20, 138, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
+            _togGameBlur = CreateToggle(cardAuto, "启动游戏时显示模糊游戏封面 / 图标背景（数据不变）", 20, 137, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
 
-            AddHairline(cardAuto, 20, 170, rw - 40);
+            AddHairline(cardAuto, 20, 169, rw - 40);
 
-            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 179, 210, v => ApplyChange(c => c.NightDimEnabled = v));
+            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 179, 224, v => ApplyChange(c => c.NightDimEnabled = v));
 
             string[] hours = new string[24];
             for (int h = 0; h < 24; h++) hours[h] = h.ToString("00") + ":00";
 
-            _ddNightStart = new MonoDropdown { Location = new Point(256, 178), Size = new Size(104, 27), BackColor = BgCard };
+            _ddNightStart = new MonoDropdown { Location = new Point(264, 178), Size = new Size(100, 28), BackColor = BgCard };
             _ddNightStart.SetItems(hours);
             _ddNightStart.SelectedChanged += (s, e) =>
             {
@@ -1117,12 +1132,12 @@ namespace P22Display
                 ForeColor = TextDim,
                 BackColor = BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                Location = new Point(364, 181),
-                Size = new Size(24, 22),
+                Location = new Point(366, 181),
+                Size = new Size(28, 22),
                 TextAlign = ContentAlignment.MiddleCenter
             });
 
-            _ddNightEnd = new MonoDropdown { Location = new Point(392, 178), Size = new Size(104, 27), BackColor = BgCard };
+            _ddNightEnd = new MonoDropdown { Location = new Point(396, 178), Size = new Size(100, 28), BackColor = BgCard };
             _ddNightEnd.SetItems(hours);
             _ddNightEnd.SelectedChanged += (s, e) =>
             {
@@ -1134,8 +1149,8 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_ddNightEnd);
 
-            AddFieldLabel(cardAuto, "夜间亮度", 20, 216, 66);
-            _sldNightBright = new MonoSlider { Location = new Point(88, 215), Size = new Size(354, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "夜间亮度", 20, 215, 68);
+            _sldNightBright = new MonoSlider { Location = new Point(92, 214), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
             _sldNightBright.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1143,18 +1158,30 @@ namespace P22Display
                 ApplyChange(c => c.NightBrightness = _sldNightBright.Value);
             };
             cardAuto.Controls.Add(_sldNightBright);
-            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 216, 50, TextPrimary);
+            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 215, 50, TextPrimary);
+
+            var autoStatusPill = new RoundedCard
+            {
+                Location = new Point(20, 249),
+                Size = new Size(476, 28),
+                FillColor = BgSubtle,
+                BorderColor = BorderHair,
+                Radius = UiTheme.RadiusControl
+            };
+            cardAuto.Controls.Add(autoStatusPill);
 
             _lblAutoStatus = new Label
             {
-                Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）· 仅临时生效。",
+                Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）",
                 Font = new Font("Microsoft YaHei UI", 7.9f),
                 ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(20, 249),
-                Size = new Size(476, 36)
+                BackColor = BgSubtle,
+                Location = new Point(10, 4),
+                Size = new Size(456, 20),
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true
             };
-            cardAuto.Controls.Add(_lblAutoStatus);
+            autoStatusPill.Controls.Add(_lblAutoStatus);
         }
 
         private void RefreshPresetList()
@@ -1317,9 +1344,9 @@ namespace P22Display
             return t;
         }
 
-        private ColorChip CreateChip(Control parent, string text, int x, int y, Action onClick)
+        private ColorChip CreateChip(Control parent, string text, int x, int y, Action onClick, int width = 113)
         {
-            var chip = new ColorChip { Text = text, Location = new Point(x, y), Size = new Size(110, 30), BackColor = BgCard };
+            var chip = new ColorChip { Text = text, Location = new Point(x, y), Size = new Size(width, 28), BackColor = BgCard };
             chip.Click += (s, e) => onClick();
             parent.Controls.Add(chip);
             return chip;
@@ -1969,19 +1996,19 @@ namespace P22Display
                             _lblLiveTemps.Text = string.Format("CPU {0}   ·   GPU {1}", cpuStr, gpuStr);
 
                             if (!string.IsNullOrEmpty(autoNote))
-                                _lblAutoStatus.Text = "当前触发: " + autoNote;
+                                _lblAutoStatus.Text = "●  当前触发: " + autoNote;
                             else
-                                _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）· 仅临时生效。";
+                                _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
 
                             if (mediaSnap != null && mediaSnap.HasSession && !string.IsNullOrEmpty(mediaSnap.Title))
                             {
-                                string st = mediaSnap.IsPlaying ? "播放中: " : "已暂停: ";
+                                string st = mediaSnap.IsPlaying ? "♫  播放中: " : "❚❚  已暂停: ";
                                 string art = string.IsNullOrEmpty(mediaSnap.Artist) ? "" : (" — " + mediaSnap.Artist);
                                 _lblMusicLive.Text = st + mediaSnap.Title + art + (string.IsNullOrEmpty(mediaSnap.SourceApp) ? "" : (" [" + mediaSnap.SourceApp + "]"));
                             }
                             else
                             {
-                                _lblMusicLive.Text = "等待音乐播放（兼容网易云、QQ音乐、Spotify、酷狗、Apple Music 等）";
+                                _lblMusicLive.Text = "♫  等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
                             }
 
                             if (connected && sendOk)
