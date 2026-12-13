@@ -55,6 +55,17 @@ namespace P22Display
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+        [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW", SetLastError = true)]
+        private static extern IntPtr GetClassLongPtrW(IntPtr hWnd, int nIndex);
+
+        private const uint WM_GETICON = 0x007F;
+        private const uint SMTO_ABORTIFHUNG = 0x0002;
+        private const int GCLP_HICON = -14;
+        private const int GCLP_HICONSM = -34;
+
         private Bitmap _rawBlurred540;
         private Bitmap _backdrop540;
         private string _cachedExePath = "";
@@ -77,16 +88,18 @@ namespace P22Display
             _resolvedForKey = false;
         }
 
-        public Bitmap GetOrBuildForGame(string gameExePath, int brightnessPct)
+        public Bitmap GetOrBuildForGame(string gameExePath, IntPtr gameHwnd, int brightnessPct)
         {
-            string key = gameExePath ?? "";
+            string key = !string.IsNullOrEmpty(gameExePath)
+                ? gameExePath
+                : (gameHwnd != IntPtr.Zero ? ("hwnd:" + gameHwnd.ToInt64()) : "");
             int clampedBright = Math.Max(20, Math.Min(100, brightnessPct));
-            bool sameExe = _resolvedForKey && _cachedExePath.Equals(key, StringComparison.OrdinalIgnoreCase);
+            bool sameKey = _resolvedForKey && _cachedExePath.Equals(key, StringComparison.OrdinalIgnoreCase);
 
-            if (sameExe && _cachedBrightness == clampedBright)
+            if (sameKey && _cachedBrightness == clampedBright)
                 return _backdrop540;
 
-            if (!sameExe)
+            if (!sameKey)
             {
                 if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
                 if (_rawBlurred540 != null) { _rawBlurred540.Dispose(); _rawBlurred540 = null; }
@@ -95,7 +108,7 @@ namespace P22Display
                 _resolvedForKey = true;
 
                 if (string.IsNullOrEmpty(key)) return null;
-                _rawBlurred540 = BuildRawBlurredBackdrop(key);
+                _rawBlurred540 = BuildRawBlurredBackdrop(gameExePath, gameHwnd);
             }
 
             if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
@@ -109,47 +122,87 @@ namespace P22Display
             return _backdrop540;
         }
 
-        private static Bitmap BuildRawBlurredBackdrop(string exePath)
+        private static Bitmap BuildRawBlurredBackdrop(string exePath, IntPtr hwnd)
         {
-            // 1. Official Steam cover art (if launched from steamapps\common\...)
-            string steamImg = TryFindSteamArtwork(exePath);
-            if (!string.IsNullOrEmpty(steamImg))
+            if (!string.IsNullOrEmpty(exePath))
             {
-                try
+                // 1. Official Steam cover art (if launched from steamapps\common\...)
+                string steamImg = TryFindSteamArtwork(exePath);
+                if (!string.IsNullOrEmpty(steamImg))
                 {
-                    byte[] raw = File.ReadAllBytes(steamImg);
-                    using (var ms = new MemoryStream(raw))
-                    using (var img = Image.FromStream(ms))
+                    try
                     {
-                        return BuildBlurredBase(img, false);
+                        byte[] raw = File.ReadAllBytes(steamImg);
+                        using (var ms = new MemoryStream(raw))
+                        using (var img = Image.FromStream(ms))
+                        {
+                            return BuildBlurredBase(img, false);
+                        }
                     }
+                    catch { }
                 }
-                catch { }
-            }
 
-            // 2. Local cover/splash artwork inside game directory (if present)
-            string localArt = TryFindLocalGameArtwork(exePath);
-            if (!string.IsNullOrEmpty(localArt))
-            {
-                try
+                // 2. Local cover/splash artwork inside game directory (if present)
+                string localArt = TryFindLocalGameArtwork(exePath);
+                if (!string.IsNullOrEmpty(localArt))
                 {
-                    byte[] raw = File.ReadAllBytes(localArt);
-                    using (var ms = new MemoryStream(raw))
-                    using (var img = Image.FromStream(ms))
+                    try
                     {
-                        return BuildBlurredBase(img, false);
+                        byte[] raw = File.ReadAllBytes(localArt);
+                        using (var ms = new MemoryStream(raw))
+                        using (var img = Image.FromStream(ms))
+                        {
+                            return BuildBlurredBase(img, false);
+                        }
                     }
+                    catch { }
                 }
-                catch { }
+
+                // 3. 256x256 HD Jumbo executable icon (works for ALL games: LoL, Valorant, Genshin, WeGame, Epic, standalone)
+                using (Bitmap iconBmp = ExtractHighResIconBitmap(exePath))
+                {
+                    if (iconBmp != null)
+                        return BuildBlurredBase(iconBmp, true);
+                }
             }
 
-            // 3. 256x256 HD Jumbo executable icon (works for ALL games: LoL, Valorant, Genshin, WeGame, Epic, standalone)
-            using (Bitmap iconBmp = ExtractHighResIconBitmap(exePath))
+            // 4. Fallback for kernel anti-cheat protected processes where OpenProcess/exePath is blocked:
+            // read window icon directly via SendMessageTimeout(WM_GETICON) / GetClassLongPtrW
+            if (hwnd != IntPtr.Zero)
             {
-                if (iconBmp != null)
-                    return BuildBlurredBase(iconBmp, true);
+                using (Bitmap hwndIcon = ExtractWindowIconBitmap(hwnd))
+                {
+                    if (hwndIcon != null)
+                        return BuildBlurredBase(hwndIcon, true);
+                }
             }
 
+            return null;
+        }
+
+        private static Bitmap ExtractWindowIconBitmap(IntPtr hwnd)
+        {
+            try
+            {
+                IntPtr hIcon = IntPtr.Zero;
+                IntPtr res;
+                if (SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res) != IntPtr.Zero && res != IntPtr.Zero)
+                    hIcon = res;
+                if (hIcon == IntPtr.Zero)
+                    hIcon = GetClassLongPtrW(hwnd, GCLP_HICON);
+                if (hIcon == IntPtr.Zero && SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(2), IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res) != IntPtr.Zero && res != IntPtr.Zero)
+                    hIcon = res;
+                if (hIcon == IntPtr.Zero)
+                    hIcon = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+
+                if (hIcon != IntPtr.Zero)
+                {
+                    // Icon.FromHandle does NOT take ownership of hIcon (safe for window-owned icon handles)
+                    using (Icon ico = Icon.FromHandle(hIcon))
+                        return RenderIconOnRichDarkCanvas(ico, 128);
+                }
+            }
+            catch { }
             return null;
         }
 

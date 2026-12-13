@@ -119,8 +119,10 @@ namespace P22Display
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color bg = Selected ? UiTheme.Accent : (_down ? UiTheme.BgControlPressed : (_hover ? HoverBg : NormalBg));
-            if (!Selected && _down && NormalBg == UiTheme.Accent) bg = UiTheme.AccentHover;
+            Color pressedBg = (NormalBg == UiTheme.Accent)
+                ? UiTheme.AccentHover
+                : (NormalBg == UiTheme.BgControl ? UiTheme.BgControlPressed : HoverBg);
+            Color bg = Selected ? UiTheme.Accent : (_down ? pressedBg : (_hover ? HoverBg : NormalBg));
             Color bd = Selected ? UiTheme.Accent : (_hover ? (BorderColor == UiTheme.BorderControl ? HoverBorderColor : BorderColor) : BorderColor);
             Color tc = Selected ? UiTheme.AccentText : TextColor;
 
@@ -164,6 +166,7 @@ namespace P22Display
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _dragging = true; UpdateFromX(e.X); } base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) { if (_dragging) UpdateFromX(e.X); base.OnMouseMove(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _dragging = false; base.OnMouseUp(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { _dragging = false; base.OnMouseCaptureChanged(e); }
 
         private void UpdateFromX(int x)
         {
@@ -886,6 +889,13 @@ namespace P22Display
             _dragging = false;
             Cursor = Cursors.Hand;
             base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            _dragging = false;
+            Cursor = Cursors.Hand;
+            base.OnMouseCaptureChanged(e);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

@@ -1497,17 +1497,17 @@ namespace P22Display
             if (_config.ScreenOn)
             {
                 _btnScreenToggle.Text = "屏幕：开启中";
-                _btnScreenToggle.NormalBg = Color.FromArgb(244, 244, 245);
-                _btnScreenToggle.HoverBg = Color.FromArgb(220, 220, 226);
-                _btnScreenToggle.BorderColor = Color.FromArgb(244, 244, 245);
-                _btnScreenToggle.TextColor = Color.FromArgb(14, 14, 16);
+                _btnScreenToggle.NormalBg = UiTheme.Accent;
+                _btnScreenToggle.HoverBg = UiTheme.AccentHover;
+                _btnScreenToggle.BorderColor = UiTheme.Accent;
+                _btnScreenToggle.TextColor = UiTheme.AccentText;
             }
             else
             {
                 _btnScreenToggle.Text = "屏幕：已关闭";
-                _btnScreenToggle.NormalBg = BgSubtle;
-                _btnScreenToggle.HoverBg = BgHover;
-                _btnScreenToggle.BorderColor = BorderHair;
+                _btnScreenToggle.NormalBg = UiTheme.BgControl;
+                _btnScreenToggle.HoverBg = UiTheme.BgControlHover;
+                _btnScreenToggle.BorderColor = UiTheme.BorderControl;
                 _btnScreenToggle.TextColor = TextSecondary;
             }
             _btnScreenToggle.Invalidate();
@@ -1518,7 +1518,19 @@ namespace P22Display
         {
             lock (_lock)
             {
+                bool prevMonitor = _config.FullscreenAutoSwitch || _config.GameBlurBackdrop;
                 mutator(_config);
+                bool curMonitor = _config.FullscreenAutoSwitch || _config.GameBlurBackdrop;
+                if (!curMonitor && prevMonitor)
+                {
+                    _automation.IsFullscreenActive = false;
+                    _automation.ClearGameState();
+                    _gameBackdrop.Clear();
+                }
+                else if (curMonitor && !prevMonitor)
+                {
+                    Interlocked.Exchange(ref _lastFsPollMs, -100000);
+                }
                 _configRev++;
                 _lastFrameKey = "";
                 _configDirty = true;
@@ -1705,7 +1717,7 @@ namespace P22Display
                     {
                         if (gameAvailable)
                         {
-                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.ActiveGameExePath, _config.GameBgBrightness);
+                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.ActiveGameExePath, _automation.ActiveGameHwnd, _config.GameBgBrightness);
                             if (bg != null)
                             {
                                 activeGameBg = bg;
@@ -1799,9 +1811,9 @@ namespace P22Display
                 DateTime utcNow = DateTime.UtcNow;
                 long monoMs = _monoClock.ElapsedMilliseconds;
 
-                if (monoMs - _lastFsPollMs >= 900)
+                if (monoMs - Interlocked.Read(ref _lastFsPollMs) >= 900)
                 {
-                    _lastFsPollMs = monoMs;
+                    Interlocked.Exchange(ref _lastFsPollMs, monoMs);
                     if (_config.FullscreenAutoSwitch || _config.GameBlurBackdrop)
                         _automation.PollFullscreen(_config.GameBlurBackdrop || _config.FullscreenAutoSwitch);
                     else

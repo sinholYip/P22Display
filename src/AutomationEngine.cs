@@ -10,7 +10,7 @@ namespace P22Display
 {
     /// <summary>
     /// Tracks Windows Lock Screen, Display Power Off, Foreground Fullscreen Apps,
-    /// Process-Latched Game Detection (zero flicker on Alt-Tab / overlays), and Night Auto-Dim.
+    /// Process-Latched Game Detection (anti-cheat & Alt-Tab resilient), and Night Auto-Dim.
     /// </summary>
     sealed class AutomationEngine : IDisposable
     {
@@ -45,6 +45,22 @@ namespace P22Display
             public byte Data;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("wtsapi32.dll", SetLastError = true)]
@@ -71,8 +87,15 @@ namespace P22Display
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         private const uint STILL_ACTIVE = 259;
+        private const int ERROR_ACCESS_DENIED = 5;
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         private IntPtr _hwnd = IntPtr.Zero;
         private IntPtr _powerNotifyHandle = IntPtr.Zero;
@@ -81,7 +104,9 @@ namespace P22Display
         private readonly Stopwatch _scanClock = Stopwatch.StartNew();
         private long _lastProcessScanMs = -10000;
 
+        private readonly object _pollLock = new object();
         private uint _activeGamePid;
+        private bool _activeGameIsRecognized;
 
         public volatile bool IsSessionLocked;
         public volatile bool IsDisplayOff;
@@ -92,6 +117,7 @@ namespace P22Display
         public string FullscreenExePath = "";
         public string ActiveGameName = "";
         public string ActiveGameExePath = "";
+        public IntPtr ActiveGameHwnd = IntPtr.Zero;
         public Rectangle FullscreenMonitorRect = Rectangle.Empty;
 
         private static readonly HashSet<string> KnownGameExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -206,16 +232,36 @@ namespace P22Display
 
         public void ClearGameState()
         {
+            lock (_pollLock)
+            {
+                ClearGameStateLocked();
+            }
+        }
+
+        private void ClearGameStateLocked()
+        {
             _activeGamePid = 0;
+            _activeGameIsRecognized = false;
             IsGameRunning = false;
             ActiveGameName = "";
             ActiveGameExePath = "";
+            ActiveGameHwnd = IntPtr.Zero;
+            _lastProcessScanMs = -10000;
         }
 
         public bool PollFullscreen(bool monitorGameProcess)
         {
+            lock (_pollLock)
+            {
+                return PollFullscreenLocked(monitorGameProcess);
+            }
+        }
+
+        private bool PollFullscreenLocked(bool monitorGameProcess)
+        {
             bool fs = false;
             uint fgPid = 0;
+            IntPtr fgHwnd = IntPtr.Zero;
             string fgApp = "";
             string fgExePath = "";
             Rectangle monRect = Rectangle.Empty;
@@ -257,11 +303,12 @@ namespace P22Display
                                     {
                                         fs = true;
                                         fgPid = pid;
+                                        fgHwnd = fg;
                                         monRect = new Rectangle(mi.rcMonitor.Left, mi.rcMonitor.Top, mw, mh);
                                         fgExePath = TryGetProcessExePath(pid);
                                         fgApp = !string.IsNullOrEmpty(fgExePath)
                                             ? Path.GetFileNameWithoutExtension(fgExePath)
-                                            : TryGetProcessName(pid);
+                                            : TryGetProcessNameFromSnapshot(pid);
                                     }
                                 }
                             }
@@ -279,47 +326,57 @@ namespace P22Display
             // 2. Process-based game tracking (pinned by PID until process exits — zero flicker!)
             if (!monitorGameProcess)
             {
-                ClearGameState();
+                ClearGameStateLocked();
                 return fs;
             }
 
-            // If foreground is a fullscreen non-excluded app (covers indie/custom-path games too), latch its PID!
+            // First verify existing latched game PID liveness (handles anti-cheat ACCESS_DENIED + PID reuse!)
+            bool latchedAlive = _activeGamePid != 0 && IsProcessAlive(_activeGamePid, ActiveGameName);
+            if (_activeGamePid != 0 && !latchedAlive)
+                ClearGameStateLocked();
+
+            // Check if foreground is a fullscreen non-excluded app:
+            // - If no game is currently latched, latch it (covers indie/standalone games in custom folders!)
+            // - If a recognized game is already latched, only switch if the foreground app is ALSO a recognized game
             if (fs && fgPid != 0 && !IsExcludedNonGameProcess(fgApp, fgExePath))
             {
-                if (_activeGamePid != fgPid)
+                bool fgRecognized = IsRecognizedGameProcess(fgApp, fgExePath);
+                if (_activeGamePid == 0 || (_activeGamePid != fgPid && (!_activeGameIsRecognized || fgRecognized)))
                 {
                     _activeGamePid = fgPid;
+                    _activeGameIsRecognized = fgRecognized;
                     ActiveGameName = fgApp;
                     ActiveGameExePath = fgExePath;
-                    IsGameRunning = true;
-                }
-                return fs;
-            }
-
-            // If already latched onto a running game PID, keep it active as long as the process is alive!
-            if (_activeGamePid != 0)
-            {
-                if (IsProcessAlive(_activeGamePid))
-                {
+                    ActiveGameHwnd = fgHwnd;
                     IsGameRunning = true;
                     return fs;
                 }
-                ClearGameState();
-                _lastProcessScanMs = -10000;
+                if (_activeGamePid == fgPid && fgHwnd != IntPtr.Zero)
+                    ActiveGameHwnd = fgHwnd;
             }
 
-            // Otherwise, scan visible top-level windows every ~1.2s for any running game process (windowed or borderless!)
+            // Keep latched game active continuously as long as the process is alive!
+            if (_activeGamePid != 0)
+            {
+                IsGameRunning = true;
+                return fs;
+            }
+
+            // Otherwise, scan visible top-level windows every ~1.2s for any running game process (windowed/borderless/anti-cheat!)
             long nowMs = _scanClock.ElapsedMilliseconds;
             if (nowMs - _lastProcessScanMs >= 1200)
             {
                 _lastProcessScanMs = nowMs;
                 uint foundPid;
+                IntPtr foundHwnd;
                 string foundName, foundExe;
-                if (TryFindRunningGameProcess(out foundPid, out foundName, out foundExe))
+                if (TryFindRunningGameProcess(out foundPid, out foundHwnd, out foundName, out foundExe))
                 {
                     _activeGamePid = foundPid;
+                    _activeGameIsRecognized = true;
                     ActiveGameName = foundName;
                     ActiveGameExePath = foundExe;
+                    ActiveGameHwnd = foundHwnd;
                     IsGameRunning = true;
                 }
             }
@@ -327,13 +384,14 @@ namespace P22Display
             return fs;
         }
 
-        private bool TryFindRunningGameProcess(out uint matchedPid, out string matchedName, out string matchedExe)
+        private bool TryFindRunningGameProcess(out uint matchedPid, out IntPtr matchedHwnd, out string matchedName, out string matchedExe)
         {
             matchedPid = 0;
+            matchedHwnd = IntPtr.Zero;
             matchedName = "";
             matchedExe = "";
 
-            var candidatePids = new HashSet<uint>();
+            var pidToHwnd = new Dictionary<uint, IntPtr>();
             try
             {
                 EnumWindows((hWnd, lParam) =>
@@ -348,22 +406,38 @@ namespace P22Display
                     }
                     uint pid;
                     GetWindowThreadProcessId(hWnd, out pid);
-                    if (pid != 0 && pid != _myPid)
-                        candidatePids.Add(pid);
+                    if (pid != 0 && pid != _myPid && !pidToHwnd.ContainsKey(pid))
+                        pidToHwnd[pid] = hWnd;
                     return true;
                 }, IntPtr.Zero);
             }
             catch { }
 
-            foreach (uint pid in candidatePids)
+            Dictionary<uint, string> snapNames = null;
+
+            foreach (var kv in pidToHwnd)
             {
+                uint pid = kv.Key;
                 string exePath = TryGetProcessExePath(pid);
-                if (string.IsNullOrEmpty(exePath)) continue;
-                string procName = Path.GetFileNameWithoutExtension(exePath);
+                string procName;
+                if (!string.IsNullOrEmpty(exePath))
+                {
+                    procName = Path.GetFileNameWithoutExtension(exePath);
+                }
+                else
+                {
+                    // Kernel anti-cheat (Vanguard / ACE / EAC / BattlEye) may block OpenProcess;
+                    // Toolhelp32 snapshot still returns szExeFile cleanly!
+                    if (snapNames == null) snapNames = BuildProcessNameMap();
+                    if (!snapNames.TryGetValue(pid, out procName) || string.IsNullOrEmpty(procName))
+                        continue;
+                }
+
                 if (IsExcludedNonGameProcess(procName, exePath)) continue;
                 if (IsRecognizedGameProcess(procName, exePath))
                 {
                     matchedPid = pid;
+                    matchedHwnd = kv.Value;
                     matchedName = procName;
                     matchedExe = exePath;
                     return true;
@@ -374,7 +448,7 @@ namespace P22Display
 
         private static bool IsRecognizedGameProcess(string procName, string exePath)
         {
-            if (string.IsNullOrEmpty(procName) || string.IsNullOrEmpty(exePath)) return false;
+            if (string.IsNullOrEmpty(procName)) return false;
 
             if (KnownGameExes.Contains(procName))
                 return true;
@@ -383,25 +457,55 @@ namespace P22Display
             if (lowName.EndsWith("-win64-shipping") || lowName.EndsWith("-win32-shipping"))
                 return true;
 
-            string lowPath = exePath.ToLowerInvariant();
-            for (int i = 0; i < GameLibraryPathHints.Length; i++)
+            if (!string.IsNullOrEmpty(exePath))
             {
-                if (lowPath.IndexOf(GameLibraryPathHints[i], StringComparison.Ordinal) >= 0)
-                    return true;
+                string lowPath = exePath.ToLowerInvariant();
+                for (int i = 0; i < GameLibraryPathHints.Length; i++)
+                {
+                    if (lowPath.IndexOf(GameLibraryPathHints[i], StringComparison.Ordinal) >= 0)
+                        return true;
+                }
             }
             return false;
         }
 
-        private static bool IsProcessAlive(uint pid)
+        private static bool IsProcessAlive(uint pid, string expectedProcName)
         {
             if (pid == 0) return false;
             IntPtr hProc = IntPtr.Zero;
             try
             {
                 hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-                if (hProc == IntPtr.Zero) return false;
-                uint exitCode;
-                return GetExitCodeProcess(hProc, out exitCode) && exitCode == STILL_ACTIVE;
+                if (hProc != IntPtr.Zero)
+                {
+                    uint exitCode;
+                    if (!GetExitCodeProcess(hProc, out exitCode) || exitCode != STILL_ACTIVE)
+                        return false;
+
+                    // Guard against Windows PID reuse
+                    if (!string.IsNullOrEmpty(expectedProcName))
+                    {
+                        var sb = new StringBuilder(512);
+                        int cap = sb.Capacity;
+                        if (QueryFullProcessImageNameW(hProc, 0, sb, ref cap))
+                        {
+                            string curName = Path.GetFileNameWithoutExtension(sb.ToString());
+                            if (!string.IsNullOrEmpty(curName) && !curName.Equals(expectedProcName, StringComparison.OrdinalIgnoreCase))
+                                return false;
+                        }
+                    }
+                    return true;
+                }
+
+                // Kernel anti-cheat (ObRegisterCallbacks) can return ERROR_ACCESS_DENIED on a live protected game!
+                int err = Marshal.GetLastWin32Error();
+                if (err == ERROR_ACCESS_DENIED)
+                {
+                    string snapName = TryGetProcessNameFromSnapshot(pid);
+                    if (string.IsNullOrEmpty(snapName)) return false;
+                    return string.IsNullOrEmpty(expectedProcName) || snapName.Equals(expectedProcName, StringComparison.OrdinalIgnoreCase);
+                }
+                return false;
             }
             catch { return false; }
             finally
@@ -410,14 +514,55 @@ namespace P22Display
             }
         }
 
-        private static string TryGetProcessName(uint pid)
+        private static Dictionary<uint, string> BuildProcessNameMap()
         {
+            var map = new Dictionary<uint, string>();
+            IntPtr snap = INVALID_HANDLE_VALUE;
             try
             {
-                using (var p = Process.GetProcessById((int)pid))
-                    return p.ProcessName;
+                snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap == INVALID_HANDLE_VALUE || snap == IntPtr.Zero) return map;
+                var pe = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W)) };
+                if (Process32FirstW(snap, ref pe))
+                {
+                    do
+                    {
+                        if (!string.IsNullOrEmpty(pe.szExeFile))
+                            map[pe.th32ProcessID] = Path.GetFileNameWithoutExtension(pe.szExeFile);
+                    } while (Process32NextW(snap, ref pe));
+                }
             }
-            catch { return ""; }
+            catch { }
+            finally
+            {
+                if (snap != INVALID_HANDLE_VALUE && snap != IntPtr.Zero) CloseHandle(snap);
+            }
+            return map;
+        }
+
+        private static string TryGetProcessNameFromSnapshot(uint pid)
+        {
+            IntPtr snap = INVALID_HANDLE_VALUE;
+            try
+            {
+                snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snap == INVALID_HANDLE_VALUE || snap == IntPtr.Zero) return "";
+                var pe = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W)) };
+                if (Process32FirstW(snap, ref pe))
+                {
+                    do
+                    {
+                        if (pe.th32ProcessID == pid)
+                            return Path.GetFileNameWithoutExtension(pe.szExeFile ?? "");
+                    } while (Process32NextW(snap, ref pe));
+                }
+            }
+            catch { }
+            finally
+            {
+                if (snap != INVALID_HANDLE_VALUE && snap != IntPtr.Zero) CloseHandle(snap);
+            }
+            return "";
         }
 
         private static string TryGetProcessExePath(uint pid)
@@ -449,16 +594,21 @@ namespace P22Display
             // Exclude Windows system folders
             if (p.StartsWith(@"c:\windows\")) return true;
 
-            // Exclude browsers, video players, chat/office/dev apps, shell & remote desktop
+            // Exclude browsers, video players, chat/office/dev/remote-desktop/creative apps
             if (s.Contains("chrome") || s.Contains("msedge") || s.Contains("firefox") ||
                 s.Contains("brave") || s.Contains("opera") || s.Contains("vivaldi") ||
                 s.Contains("browser") || s == "explorer" || s == "mstsc" ||
                 s == "lockapp" || s == "searchhost" || s == "taskmgr" ||
                 s == "screenclippinghost" || s == "snippingtool" ||
-                s == "potplayer" || s == "potplayermini64" || s == "vlc" || s == "mpv" ||
+                s.StartsWith("potplayer") || s == "vlc" || s == "mpv" || s == "kodi" ||
+                s.StartsWith("mpc-hc") || s.StartsWith("mpc-be") || s == "wmplayer" ||
+                s == "video.ui" || s == "microsoft.media.player" || s == "plex" || s == "jellyfin" ||
                 s == "bilibili" || s == "douyin" || s == "qqlive" || s == "iqiyi" || s == "youku" ||
                 s == "zoom" || s == "teams" || s == "wemeet" || s == "wemeetapp" ||
+                s == "todesk" || s == "sunloginclient" || s == "parsec" || s == "moonlight" ||
+                s == "rustdesk" || s == "anydesk" || s == "teamviewer" || s == "vmware" || s == "virtualbox" ||
                 s == "photos" || s == "acrobat" || s == "foxitpdfreader" || s == "sumatrapdf" ||
+                s == "photoshop" || s == "premiere" || s == "resolve" || s == "snipaste" || s == "sharex" || s == "pixpin" ||
                 s == "gameoverlayui" || s == "gamebar" || s == "rtss" || s == "overwolf" ||
                 s == "nvidia share" || s == "nvcontainer" || s == "geforceexperience" ||
                 s == "p22display" || s == "code" || s == "devenv" || s == "idea64" ||
@@ -471,7 +621,8 @@ namespace P22Display
 
             // Exclude game store launchers, updaters, crash reporters, anti-cheats, and Steam utility apps
             if (s.Contains("launcher") || s.Contains("updater") || s.Contains("patcher") ||
-                s.Contains("crash") || s.Contains("webhelper") || s.Contains("cefsubprocess") ||
+                s.Contains("crashreport") || s.Contains("crashhandler") || s.Contains("crashpad") ||
+                s.Contains("crashdump") || s.Contains("bugsplat") || s.Contains("webhelper") || s.Contains("cefsubprocess") ||
                 s.Contains("anticheat") || s.Contains("battleye") || s.Contains("sguard") ||
                 s.Contains("setup") || s.Contains("install") || s.Contains("redist") ||
                 s == "steam" || s == "wegame" || s == "tgp_daemon" || s == "crossproxy" ||
@@ -481,9 +632,9 @@ namespace P22Display
                 // Common non-game Steam utilities (Wallpaper Engine, Lossless Scaling, etc.)
                 s == "wallpaper32" || s == "wallpaper64" || s == "ui32" || s == "webwallpaper32" ||
                 s == "losslessscaling" || s == "soundpad" || s == "crosshairx" || s == "magpie" ||
-                s == "borderlessgaming" || s == "fpsmon" || s == "obs64" || s == "blender" ||
-                s == "aseprite" || s == "vtubestudio" || s == "prprlive" || s == "translucenttb" ||
-                s == "lively" || s == "3dmark")
+                s == "borderlessgaming" || s == "fpsmon" || s == "obs64" || s == "obs32" || s == "obs" ||
+                s == "bandicam" || s == "blender" || s == "aseprite" || s == "vtubestudio" ||
+                s == "prprlive" || s == "translucenttb" || s == "lively" || s == "3dmark")
                 return true;
 
             // Exclude Epic Games Launcher folder specifically (while keeping \Epic Games\<GameName>\)
