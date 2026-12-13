@@ -207,7 +207,8 @@ namespace P22Display
             float bassLevel,
             float vinylAngleDeg,
             bool forceMusicMode,
-            bool applyRotation)
+            bool applyRotation,
+            Bitmap gameBackdrop = null)
         {
             EnsureFonts();
             bool renderMusic = forceMusicMode || (_cfg.DialLayout == 5);
@@ -225,7 +226,8 @@ namespace P22Display
                 }
                 else
                 {
-                    bool useStaticCache = !IsAnimatedMedia && !_cfg.AudioSpectrumEnabled;
+                    bool useGameBackdrop = gameBackdrop != null;
+                    bool useStaticCache = !useGameBackdrop && !IsAnimatedMedia && !_cfg.AudioSpectrumEnabled;
                     if (useStaticCache)
                     {
                         EnsureStaticBase();
@@ -233,7 +235,10 @@ namespace P22Display
                     }
                     else
                     {
-                        DrawBackground(g);
+                        if (useGameBackdrop)
+                            g.DrawImageUnscaled(gameBackdrop, 0, 0);
+                        else
+                            DrawBackground(g);
                         if (_cfg.ShowRing && _cfg.DialLayout != 4)
                             DrawOuterRing(g, bassLevel);
                         if (_cfg.DialLayout == 0)

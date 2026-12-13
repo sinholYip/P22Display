@@ -90,6 +90,8 @@ namespace P22Display
         public string LockPresetName = "";
         public bool FullscreenAutoSwitch = false;
         public string FullscreenPresetName = "";
+        public bool GameBlurBackdrop = true;
+        public string DisplayPriority = "music,game,default";
         public bool NightDimEnabled = false;
         public int NightStartHour = 22;     // 0 .. 23
         public int NightEndHour = 7;        // 0 .. 23
@@ -185,6 +187,8 @@ namespace P22Display
                         case "lockpresetname": LockPresetName = val; break;
                         case "fullscreenautoswitch": FullscreenAutoSwitch = ParseBool(val, false); break;
                         case "fullscreenpresetname": FullscreenPresetName = val; break;
+                        case "gameblurbackdrop": GameBlurBackdrop = ParseBool(val, true); break;
+                        case "displaypriority": DisplayPriority = string.Join(",", NormalizePriority(val)); break;
                         case "nightdimenabled": NightDimEnabled = ParseBool(val, false); break;
                         case "nightstarthour": NightStartHour = Clamp(ParseInt(val, 22), 0, 23); break;
                         case "nightendhour": NightEndHour = Clamp(ParseInt(val, 7), 0, 23); break;
@@ -258,6 +262,8 @@ namespace P22Display
             sb.AppendLine("LockPresetName=" + (LockPresetName ?? ""));
             sb.AppendLine("FullscreenAutoSwitch=" + (FullscreenAutoSwitch ? "true" : "false"));
             sb.AppendLine("FullscreenPresetName=" + (FullscreenPresetName ?? ""));
+            sb.AppendLine("GameBlurBackdrop=" + (GameBlurBackdrop ? "true" : "false"));
+            sb.AppendLine("DisplayPriority=" + string.Join(",", NormalizePriority(DisplayPriority)));
             sb.AppendLine("NightDimEnabled=" + (NightDimEnabled ? "true" : "false"));
             sb.AppendLine("NightStartHour=" + NightStartHour);
             sb.AppendLine("NightEndHour=" + NightEndHour);
@@ -342,6 +348,25 @@ namespace P22Display
 
         private static int Clamp(int v, int min, int max) { return v < min ? min : (v > max ? max : v); }
         private static float ClampFloat(float v, float min, float max) { return v < min ? min : (v > max ? max : v); }
+
+        public static string[] NormalizePriority(string csv)
+        {
+            // "default" is permanently locked as the lowest (3rd) fallback layer.
+            // Only "music" and "game" can be reordered between slot 0 and slot 1.
+            var top = new List<string>(2);
+            if (!string.IsNullOrEmpty(csv))
+            {
+                foreach (string raw in csv.Split(','))
+                {
+                    string k = raw.Trim().ToLowerInvariant();
+                    if ((k == "music" || k == "game") && !top.Contains(k))
+                        top.Add(k);
+                }
+            }
+            if (!top.Contains("music")) top.Add("music");
+            if (!top.Contains("game")) top.Add("game");
+            return new[] { top[0], top[1], "default" };
+        }
 
         public static Color ParseColor(string hex, Color fallback)
         {

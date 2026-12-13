@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -52,11 +53,16 @@ namespace P22Display
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
         [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
         private IntPtr _hwnd = IntPtr.Zero;
         private IntPtr _powerNotifyHandle = IntPtr.Zero;
@@ -66,8 +72,11 @@ namespace P22Display
         public volatile bool IsSessionLocked;
         public volatile bool IsDisplayOff;
         public volatile bool IsFullscreenActive;
+        public volatile bool IsFullscreenGame;
         public volatile bool ResumeReconnectPending;
         public string FullscreenAppName = "";
+        public string FullscreenExePath = "";
+        public Rectangle FullscreenMonitorRect = Rectangle.Empty;
 
         public void AttachWindow(IntPtr hwnd)
         {
@@ -131,7 +140,10 @@ namespace P22Display
         public bool PollFullscreen()
         {
             bool fs = false;
+            bool isGame = false;
             string app = "";
+            string exePath = "";
+            Rectangle monRect = Rectangle.Empty;
             try
             {
                 IntPtr fg = GetForegroundWindow();
@@ -160,16 +172,23 @@ namespace P22Display
                                     int wh = wr.Bottom - wr.Top;
                                     int mw = mi.rcMonitor.Right - mi.rcMonitor.Left;
                                     int mh = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
-                                    if (ww >= mw - 2 && wh >= mh - 2 &&
+                                    RECT cr;
+                                    bool clientFills = GetClientRect(fg, out cr) &&
+                                                       (cr.Right - cr.Left) >= mw - 4 &&
+                                                       (cr.Bottom - cr.Top) >= mh - 4;
+                                    if (clientFills && ww >= mw - 2 && wh >= mh - 2 &&
                                         wr.Left <= mi.rcMonitor.Left + 2 && wr.Top <= mi.rcMonitor.Top + 2)
                                     {
                                         fs = true;
+                                        monRect = new Rectangle(mi.rcMonitor.Left, mi.rcMonitor.Top, mw, mh);
+                                        exePath = TryGetProcessExePath(pid);
                                         try
                                         {
                                             using (var p = Process.GetProcessById((int)pid))
                                                 app = p.ProcessName;
                                         }
                                         catch { }
+                                        isGame = !IsNonGameFullscreenApp(app);
                                     }
                                 }
                             }
@@ -180,8 +199,43 @@ namespace P22Display
             catch { }
 
             IsFullscreenActive = fs;
+            IsFullscreenGame = isGame;
             FullscreenAppName = app;
+            FullscreenExePath = exePath;
+            FullscreenMonitorRect = monRect;
             return fs;
+        }
+
+        private static string TryGetProcessExePath(uint pid)
+        {
+            IntPtr hProc = IntPtr.Zero;
+            try
+            {
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (hProc == IntPtr.Zero) return "";
+                var sb = new StringBuilder(512);
+                int cap = sb.Capacity;
+                if (QueryFullProcessImageNameW(hProc, 0, sb, ref cap))
+                    return sb.ToString();
+            }
+            catch { }
+            finally
+            {
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
+            return "";
+        }
+
+        private static bool IsNonGameFullscreenApp(string procName)
+        {
+            if (string.IsNullOrEmpty(procName)) return false;
+            string s = procName.ToLowerInvariant();
+            return s.Contains("chrome") || s.Contains("msedge") || s.Contains("firefox") ||
+                   s.Contains("brave") || s.Contains("opera") || s.Contains("vivaldi") ||
+                   s.Contains("browser") || s == "explorer" || s == "mstsc" ||
+                   s == "lockapp" || s == "searchhost" || s == "taskmgr" ||
+                   s == "screenclippinghost" || s == "snippingtool" ||
+                   s == "potplayer" || s == "potplayermini64" || s == "vlc" || s == "mpv";
         }
 
         public static bool IsNightPeriod(DateTime now, int startHour, int endHour)

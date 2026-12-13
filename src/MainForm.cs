@@ -39,6 +39,7 @@ namespace P22Display
         private readonly AudioSpectrumAnalyzer _audioSpectrum;
         private readonly MediaMonitor _mediaMonitor;
         private readonly AutomationEngine _automation;
+        private readonly GameBackdropProvider _gameBackdrop = new GameBackdropProvider();
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _trayMenu;
         private readonly Icon _appIcon;
@@ -117,8 +118,9 @@ namespace P22Display
         private MonoSegmented _segMusicStyle, _segMusicGrace;
         private Label _lblMusicLive, _lblAutoStatus;
         private MonoSegmented _segLockAction;
+        private MonoPriorityBar _priorityBar;
         private MonoDropdown _ddLockPreset, _ddFsPreset, _ddNightStart, _ddNightEnd;
-        private MonoToggle _togFsAuto, _togNightDim;
+        private MonoToggle _togFsAuto, _togGameBlur, _togNightDim;
         private MonoSlider _sldNightBright;
         private Label _lblNightBrightVal;
 
@@ -219,7 +221,7 @@ namespace P22Display
             SwitchTabPage(tabIndex);
         }
 
-        public void RenderSamplePreviewForScreenshot(int? overrideLayout, int? overrideMusicStyle, bool demoMusic, bool demoSpectrum)
+        public void RenderSamplePreviewForScreenshot(int? overrideLayout, int? overrideMusicStyle, bool demoMusic, bool demoSpectrum, bool demoGameBlur = false)
         {
             if (overrideLayout.HasValue)
                 _config.DialLayout = overrideLayout.Value;
@@ -249,6 +251,7 @@ namespace P22Display
             Bitmap sampleCover = null;
             Bitmap sampleFull540 = null;
             Bitmap sampleBlur = null;
+            Bitmap demoGameBg = null;
             bool forceMusic = demoMusic || _config.DialLayout == 5;
             if (forceMusic)
             {
@@ -265,6 +268,18 @@ namespace P22Display
                 };
                 CreateDemoCoverBitmaps(out sampleCover, out sampleFull540, out sampleBlur);
             }
+            else if (demoGameBlur)
+            {
+                Bitmap tmpSq, tmpFull, tmpBlur;
+                CreateDemoCoverBitmaps(out tmpSq, out tmpFull, out tmpBlur);
+                if (tmpFull != null)
+                {
+                    demoGameBg = GameBackdropProvider.BuildBlurredBitmap(tmpFull, 0.44f, false);
+                    tmpFull.Dispose();
+                }
+                if (tmpSq != null) tmpSq.Dispose();
+                if (tmpBlur != null) tmpBlur.Dispose();
+            }
 
             if (_renderer.IsVideo)
             {
@@ -272,10 +287,11 @@ namespace P22Display
                     _renderer.RenderIntoCanvas(DateTime.Now, sampleData, sampleMedia, sampleCover, sampleFull540, sampleBlur, spec, bass, 28f, forceMusic, true);
             }
 
-            var bmp = new Bitmap(_renderer.RenderIntoCanvas(DateTime.Now, sampleData, sampleMedia, sampleCover, sampleFull540, sampleBlur, spec, bass, 28f, forceMusic, true));
+            var bmp = new Bitmap(_renderer.RenderIntoCanvas(DateTime.Now, sampleData, sampleMedia, sampleCover, sampleFull540, sampleBlur, spec, bass, 28f, forceMusic, true, demoGameBg));
             if (sampleCover != null) sampleCover.Dispose();
             if (sampleFull540 != null) sampleFull540.Dispose();
             if (sampleBlur != null) sampleBlur.Dispose();
+            if (demoGameBg != null) demoGameBg.Dispose();
 
             _preview.SetFrame(bmp, true, _config.Brightness);
             _lblConnStatus.Text = "●  已连接 MPG CORELIQUID P22";
@@ -390,7 +406,7 @@ namespace P22Display
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.0.1 — 同屏控制面板";
+            Text = "P22 Display v2.0.2 — 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -1005,23 +1021,23 @@ namespace P22Display
         // -------------------- TAB 3: 音乐与联动 --------------------
         private void BuildTab3MusicAuto(Panel page, int rw)
         {
-            // Card 1: SMTC Music Mode (y=0, h=222)
-            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 222) };
+            // Card 1: SMTC Music Mode (y=0, h=194)
+            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 194) };
             page.Controls.Add(cardMusic);
             AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）");
 
-            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 40, 232, v => ApplyChange(c => c.MusicAutoSwitch = v));
-            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 40, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
-            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 70, 232, v => ApplyChange(c => c.MusicSpinVinyl = v));
-            _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 70, 228, v => ApplyChange(c => c.MusicShowProgress = v));
+            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 35, 232, v => ApplyChange(c => c.MusicAutoSwitch = v));
+            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 35, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
+            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 62, 232, v => ApplyChange(c => c.MusicSpinVinyl = v));
+            _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 62, 228, v => ApplyChange(c => c.MusicShowProgress = v));
 
-            AddFieldLabel(cardMusic, "风格", 20, 108);
-            _segMusicStyle = new MonoSegmented { Location = new Point(88, 105), Size = new Size(408, 29), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "风格", 20, 93);
+            _segMusicStyle = new MonoSegmented { Location = new Point(88, 90), Size = new Size(408, 27), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
             _segMusicStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.MusicStyle = _segMusicStyle.SelectedIndex); };
             cardMusic.Controls.Add(_segMusicStyle);
 
-            AddFieldLabel(cardMusic, "暂停回切", 20, 146, 66);
-            _segMusicGrace = new MonoSegmented { Location = new Point(88, 143), Size = new Size(408, 29), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "暂停回切", 20, 127, 66);
+            _segMusicGrace = new MonoSegmented { Location = new Point(88, 124), Size = new Size(408, 27), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
             _segMusicGrace.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1033,42 +1049,57 @@ namespace P22Display
             _lblMusicLive = new Label
             {
                 Text = "等待音乐播放（兼容网易云、QQ音乐、Spotify、酷狗、Apple Music 等）",
-                Font = new Font("Microsoft YaHei UI", 8.2f),
+                Font = new Font("Microsoft YaHei UI", 8.1f),
                 ForeColor = TextSecondary,
                 BackColor = BgCard,
-                Location = new Point(20, 186),
+                Location = new Point(20, 160),
                 Size = new Size(476, 22),
                 AutoEllipsis = true
             };
             cardMusic.Controls.Add(_lblMusicLive);
 
-            // Card 2: Scene Automation & Night Auto-Dim (y=234, h=268)
-            var cardAuto = new RoundedCard { Location = new Point(0, 234), Size = new Size(rw, 268) };
+            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=206, h=296)
+            var cardAuto = new RoundedCard { Location = new Point(0, 206), Size = new Size(rw, 296) };
             page.Controls.Add(cardAuto);
-            AddCardTitle(cardAuto, "智能场景联动与夜间自动降亮度");
+            AddCardTitle(cardAuto, "显示优先级、场景联动与夜间调光", 360);
 
-            AddFieldLabel(cardAuto, "息屏锁屏", 20, 42, 66);
-            _segLockAction = new MonoSegmented { Location = new Point(88, 39), Size = new Size(258, 29), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "拖拽优先级", 20, 39, 76);
+            _priorityBar = new MonoPriorityBar
+            {
+                Location = new Point(98, 35),
+                Size = new Size(398, 30),
+                BackColor = BgCard
+            };
+            _priorityBar.OrderChanged += (s, e) =>
+            {
+                if (!_updatingUi) ApplyChange(c => c.DisplayPriority = _priorityBar.OrderCsv);
+            };
+            cardAuto.Controls.Add(_priorityBar);
+
+            AddFieldLabel(cardAuto, "息屏锁屏", 20, 74, 66);
+            _segLockAction = new MonoSegmented { Location = new Point(88, 71), Size = new Size(258, 27), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
             _segLockAction.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockDisplayAction = _segLockAction.SelectedIndex); };
             cardAuto.Controls.Add(_segLockAction);
 
-            _ddLockPreset = new MonoDropdown { Location = new Point(354, 40), Size = new Size(142, 28), BackColor = BgCard };
+            _ddLockPreset = new MonoDropdown { Location = new Point(354, 71), Size = new Size(142, 27), BackColor = BgCard };
             _ddLockPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockPresetName = _ddLockPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddLockPreset);
 
-            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 82, 260, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
-            _ddFsPreset = new MonoDropdown { Location = new Point(288, 81), Size = new Size(208, 28), BackColor = BgCard };
+            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 106, 260, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
+            _ddFsPreset = new MonoDropdown { Location = new Point(288, 105), Size = new Size(208, 27), BackColor = BgCard };
             _ddFsPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.FullscreenPresetName = _ddFsPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddFsPreset);
 
-            AddHairline(cardAuto, 20, 122, rw - 40);
+            _togGameBlur = CreateToggle(cardAuto, "启动游戏时显示模糊游戏封面 / 图标背景（数据不变）", 20, 138, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
 
-            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 134, 210, v => ApplyChange(c => c.NightDimEnabled = v));
+            AddHairline(cardAuto, 20, 170, rw - 40);
+
+            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 179, 210, v => ApplyChange(c => c.NightDimEnabled = v));
 
             string[] hours = new string[24];
             for (int h = 0; h < 24; h++) hours[h] = h.ToString("00") + ":00";
 
-            _ddNightStart = new MonoDropdown { Location = new Point(256, 133), Size = new Size(104, 28), BackColor = BgCard };
+            _ddNightStart = new MonoDropdown { Location = new Point(256, 178), Size = new Size(104, 27), BackColor = BgCard };
             _ddNightStart.SetItems(hours);
             _ddNightStart.SelectedChanged += (s, e) =>
             {
@@ -1086,12 +1117,12 @@ namespace P22Display
                 ForeColor = TextDim,
                 BackColor = BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                Location = new Point(364, 136),
+                Location = new Point(364, 181),
                 Size = new Size(24, 22),
                 TextAlign = ContentAlignment.MiddleCenter
             });
 
-            _ddNightEnd = new MonoDropdown { Location = new Point(392, 133), Size = new Size(104, 28), BackColor = BgCard };
+            _ddNightEnd = new MonoDropdown { Location = new Point(392, 178), Size = new Size(104, 27), BackColor = BgCard };
             _ddNightEnd.SetItems(hours);
             _ddNightEnd.SelectedChanged += (s, e) =>
             {
@@ -1103,8 +1134,8 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_ddNightEnd);
 
-            AddFieldLabel(cardAuto, "夜间亮度", 20, 176, 66);
-            _sldNightBright = new MonoSlider { Location = new Point(88, 175), Size = new Size(354, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "夜间亮度", 20, 216, 66);
+            _sldNightBright = new MonoSlider { Location = new Point(88, 215), Size = new Size(354, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
             _sldNightBright.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1112,16 +1143,16 @@ namespace P22Display
                 ApplyChange(c => c.NightBrightness = _sldNightBright.Value);
             };
             cardAuto.Controls.Add(_sldNightBright);
-            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 176, 50, TextPrimary);
+            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 216, 50, TextPrimary);
 
             _lblAutoStatus = new Label
             {
-                Text = "场景联动运行正常 · 仅临时生效，不会覆盖你的常规方案与白天亮度。",
-                Font = new Font("Microsoft YaHei UI", 8f),
+                Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）· 仅临时生效。",
+                Font = new Font("Microsoft YaHei UI", 7.9f),
                 ForeColor = TextDim,
                 BackColor = BgCard,
-                Location = new Point(20, 214),
-                Size = new Size(476, 40)
+                Location = new Point(20, 249),
+                Size = new Size(476, 36)
             };
             cardAuto.Controls.Add(_lblAutoStatus);
         }
@@ -1397,10 +1428,12 @@ namespace P22Display
                 else if (_config.MusicPauseGraceSec <= 7) _segMusicGrace.SelectedIndex = 2;
                 else _segMusicGrace.SelectedIndex = 3;
 
+                _priorityBar.OrderCsv = _config.DisplayPriority;
                 _segLockAction.SelectedIndex = _config.LockDisplayAction;
                 _ddLockPreset.SelectedItem = _config.LockPresetName;
                 _togFsAuto.Checked = _config.FullscreenAutoSwitch;
                 _ddFsPreset.SelectedItem = _config.FullscreenPresetName;
+                _togGameBlur.Checked = _config.GameBlurBackdrop;
                 _togNightDim.Checked = _config.NightDimEnabled;
                 _ddNightStart.SelectedItem = _config.NightStartHour.ToString("00") + ":00";
                 _ddNightEnd.SelectedItem = _config.NightEndHour.ToString("00") + ":00";
@@ -1550,14 +1583,16 @@ namespace P22Display
             }
         }
 
-        private AppConfig ResolveEffectiveConfigLocked(DateTime now, DateTime utcNow, out bool effScreenOn, out int effBrightness, out bool forceMusic, out string autoNote)
+        private AppConfig ResolveEffectiveConfigLocked(DateTime now, DateTime utcNow, out bool effScreenOn, out int effBrightness, out bool forceMusic, out Bitmap activeGameBg, out string autoNote)
         {
             AppConfig eff = _config;
             effScreenOn = _config.ScreenOn;
             effBrightness = _config.Brightness;
+            forceMusic = false;
+            activeGameBg = null;
             autoNote = "";
 
-            // 1. Lock Screen / Display Off rule (highest priority)
+            // 1. Lock Screen / Display Off rule (highest system-level priority)
             bool lockedOrOff = _automation.IsSessionLocked || _automation.IsDisplayOff;
             if (lockedOrOff)
             {
@@ -1577,7 +1612,7 @@ namespace P22Display
                     }
                 }
             }
-            // 2. Fullscreen Game / App rule
+            // 2. Fullscreen Game / App preset override rule
             else if (_config.FullscreenAutoSwitch && _automation.IsFullscreenActive && !string.IsNullOrEmpty(_config.FullscreenPresetName))
             {
                 var p = GetCachedOverridePreset(_config.FullscreenPresetName);
@@ -1601,11 +1636,51 @@ namespace P22Display
                 }
             }
 
-            // 4. SMTC Music auto-switch rule
-            forceMusic = effScreenOn && _mediaMonitor != null &&
-                         _mediaMonitor.ShouldDisplayMusicMode(_config.MusicAutoSwitch, _config.MusicPauseGraceSec, utcNow);
-            if (forceMusic && string.IsNullOrEmpty(autoNote))
-                autoNote = "音乐播放自动切黑胶中";
+            // 4. User-configurable 3-layer display priority: music / game / default
+            bool musicAvailable = effScreenOn && _mediaMonitor != null &&
+                                  _mediaMonitor.ShouldDisplayMusicMode(_config.MusicAutoSwitch, _config.MusicPauseGraceSec, utcNow);
+            bool gameAvailable = effScreenOn && _config.GameBlurBackdrop && _automation.IsFullscreenGame;
+
+            if (!gameAvailable)
+                _gameBackdrop.Clear();
+
+            if (effScreenOn && eff.DialLayout != 5)
+            {
+                string[] order = AppConfig.NormalizePriority(_config.DisplayPriority);
+                for (int i = 0; i < order.Length; i++)
+                {
+                    string layer = order[i];
+                    if (layer == "music")
+                    {
+                        if (musicAvailable)
+                        {
+                            forceMusic = true;
+                            if (string.IsNullOrEmpty(autoNote))
+                                autoNote = "音乐模式生效中（按优先级）";
+                            break;
+                        }
+                    }
+                    else if (layer == "game")
+                    {
+                        if (gameAvailable)
+                        {
+                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.FullscreenExePath, eff.BackgroundDim);
+                            if (bg != null)
+                            {
+                                activeGameBg = bg;
+                                if (string.IsNullOrEmpty(autoNote))
+                                    autoNote = "游戏封面模糊背景 (" + (_automation.FullscreenAppName ?? "游戏") + ")";
+                                break;
+                            }
+                        }
+                    }
+                    else // "default"
+                    {
+                        // Default/custom background wins over any lower-ranked layer
+                        break;
+                    }
+                }
+            }
 
             return eff;
         }
@@ -1686,10 +1761,13 @@ namespace P22Display
                 if (monoMs - _lastFsPollMs >= 900)
                 {
                     _lastFsPollMs = monoMs;
-                    if (_config.FullscreenAutoSwitch)
+                    if (_config.FullscreenAutoSwitch || _config.GameBlurBackdrop)
                         _automation.PollFullscreen();
                     else
+                    {
                         _automation.IsFullscreenActive = false;
+                        _automation.IsFullscreenGame = false;
+                    }
                 }
 
                 mediaSnap = _mediaMonitor != null ? _mediaMonitor.GetSnapshot() : null;
@@ -1719,7 +1797,8 @@ namespace P22Display
                     }
 
                     bool forceMusic;
-                    AppConfig eff = ResolveEffectiveConfigLocked(now, utcNow, out effScreenOn, out effBrightness, out forceMusic, out autoNote);
+                    Bitmap activeGameBg;
+                    AppConfig eff = ResolveEffectiveConfigLocked(now, utcNow, out effScreenOn, out effBrightness, out forceMusic, out activeGameBg, out autoNote);
                     _renderer.UpdateConfig(eff);
 
                     if (_audioSpectrum != null)
@@ -1767,6 +1846,8 @@ namespace P22Display
                     connected = _usb.IsConnected;
                     nextWaitMs = effScreenOn ? EffectiveIntervalMs(eff, forceMusic, musicPlaying) : 500;
 
+                    int gameBgRev = activeGameBg != null ? _gameBackdrop.Revision : 0;
+
                     // Dirty-frame check for static screens (zero GDI/JPEG overhead + monotonic 1.0s USB keep-alive)
                     int cInt = data.CpuTemp.HasValue ? (int)Math.Round(data.CpuTemp.Value) : -999;
                     int gInt = data.GpuTemp.HasValue ? (int)Math.Round(data.GpuTemp.Value) : -999;
@@ -1777,7 +1858,7 @@ namespace P22Display
                     string mediaKey = (forceMusic || eff.DialLayout == 5) && mediaSnap != null
                         ? (mediaSnap.Title + "|" + mediaSnap.CoverRevision + "|" + (int)mediaSnap.GetInterpolatedPositionSec(utcNow) + "|" + mediaSnap.IsPlaying)
                         : "";
-                    string frameKey = _configRev + "|" + eff.ActivePreset + "|" + eff.DialLayout + "|" + forceMusic + "|" +
+                    string frameKey = _configRev + "|" + eff.ActivePreset + "|" + eff.DialLayout + "|" + forceMusic + "|" + gameBgRev + "|" +
                                       timeKey + "|" + now.Day + "|" + cInt + "|" + gInt + "|" + cuInt + "|" + guInt + "|" + rmInt + "|" +
                                       (effScreenOn ? effBrightness : 0) + "|" + eff.SleepMode + "|" + mediaKey;
 
@@ -1808,12 +1889,12 @@ namespace P22Display
                         {
                             _mediaMonitor.WithCoverArt((cov, full540, blur) =>
                             {
-                                canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, cov, full540, blur, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true);
+                                canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, cov, full540, blur, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, null);
                             });
                         }
                         else
                         {
-                            canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, null, null, null, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true);
+                            canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, null, null, null, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, activeGameBg);
                         }
 
                         if (wantPreview && canvas != null)
@@ -1890,7 +1971,7 @@ namespace P22Display
                             if (!string.IsNullOrEmpty(autoNote))
                                 _lblAutoStatus.Text = "当前触发: " + autoNote;
                             else
-                                _lblAutoStatus.Text = "场景联动运行正常 · 仅临时生效，不会覆盖常规方案与白天亮度。";
+                                _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）· 仅临时生效。";
 
                             if (mediaSnap != null && mediaSnap.HasSession && !string.IsNullOrEmpty(mediaSnap.Title))
                             {
@@ -2249,6 +2330,7 @@ namespace P22Display
                 if (_mediaMonitor != null) _mediaMonitor.Dispose();
                 lock (_lock)
                 {
+                    if (_gameBackdrop != null) _gameBackdrop.Dispose();
                     if (_renderer != null) _renderer.Dispose();
                     if (_usb != null) _usb.Dispose();
                     if (_sensors != null) _sensors.Dispose();

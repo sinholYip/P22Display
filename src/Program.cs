@@ -75,6 +75,7 @@ namespace P22Display
             int? previewMusicStyle = null;
             bool previewMusic = false;
             bool previewSpectrum = false;
+            bool previewGameBlur = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -89,6 +90,7 @@ namespace P22Display
                 else if (a == "--preview-music-style" && i + 1 < args.Length) { int ms; if (int.TryParse(args[++i], out ms)) previewMusicStyle = ms; }
                 else if (a == "--preview-music") previewMusic = true;
                 else if (a == "--preview-spectrum") previewSpectrum = true;
+                else if (a == "--preview-game-blur") previewGameBlur = true;
             }
 
             if (uninstallCleanup)
@@ -120,7 +122,7 @@ namespace P22Display
                     form.Location = new Point(-2400, -2400);
                     form.Show();
                     form.SelectTabForPreview(previewTab);
-                    form.RenderSamplePreviewForScreenshot(previewLayout, previewMusicStyle, previewMusic, previewSpectrum);
+                    form.RenderSamplePreviewForScreenshot(previewLayout, previewMusicStyle, previewMusic, previewSpectrum, previewGameBlur);
                     Application.DoEvents();
                     form.Refresh();
                     using (var bmp = new Bitmap(form.Width, form.Height))

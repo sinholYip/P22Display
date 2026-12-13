@@ -893,4 +893,268 @@ namespace P22Display
             base.Dispose(disposing);
         }
     }
+
+    /// <summary>
+    /// 3-slot horizontal priority bar (left = highest priority).
+    /// Slots 0 & 1 ("music" / "game") can be smoothly dragged left/right to swap priority.
+    /// Slot 2 ("default") is permanently locked as the lowest fallback layer.
+    /// </summary>
+    sealed class MonoPriorityBar : Control
+    {
+        private readonly string[] _order = { "music", "game", "default" };
+        private int _dragIndex = -1;
+        private int _hoverIndex = -1;
+        private int _dragOffsetX;
+        private float _dragDrawX;
+        private bool _orderDirty;
+
+        public event EventHandler OrderChanged;
+
+        public MonoPriorityBar()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold);
+            BackColor = Color.FromArgb(22, 22, 24);
+            Height = 30;
+        }
+
+        public string OrderCsv
+        {
+            get { return string.Join(",", _order); }
+            set
+            {
+                string[] norm = AppConfig.NormalizePriority(value);
+                bool changed = false;
+                for (int i = 0; i < 3; i++)
+                {
+                    if (_order[i] != norm[i]) { _order[i] = norm[i]; changed = true; }
+                }
+                if (changed) Invalidate();
+            }
+        }
+
+        private static string GetLabel(string key)
+        {
+            switch (key)
+            {
+                case "music": return "音乐背景";
+                case "game": return "游戏背景";
+                default: return "默认背景";
+            }
+        }
+
+        private float SlotGap() { return 18f; }
+        private float SlotWidth() { return Math.Max(48f, (Width - 6f - SlotGap() * 2f) / 3f); }
+        private RectangleF GetSlotRect(int idx)
+        {
+            float sw = SlotWidth();
+            float x = 3f + idx * (sw + SlotGap());
+            return new RectangleF(x, 2f, sw, Height - 4f);
+        }
+
+        private int HitSlot(int x)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var r = GetSlotRect(i);
+                if (x >= r.Left - 4 && x <= r.Right + 4) return i;
+            }
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragIndex >= 0)
+            {
+                float sw = SlotWidth();
+                float maxDragX = GetSlotRect(1).X; // cannot drag into locked slot 2 ("default")
+                _dragDrawX = Math.Max(2f, Math.Min(maxDragX + 4f, e.X - _dragOffsetX));
+                float dragCenter = _dragDrawX + sw * 0.5f;
+                float midBetween0And1 = (GetSlotRect(0).Right + GetSlotRect(1).Left) * 0.5f;
+
+                int targetIdx = dragCenter >= midBetween0And1 ? 1 : 0;
+                if (targetIdx != _dragIndex)
+                {
+                    string tmp = _order[0];
+                    _order[0] = _order[1];
+                    _order[1] = tmp;
+                    _dragIndex = targetIdx;
+                    _orderDirty = true;
+                }
+                Invalidate();
+            }
+            else
+            {
+                int h = HitSlot(e.X);
+                Cursor = (h == 0 || h == 1) ? Cursors.SizeWE : Cursors.Default;
+                if (h != _hoverIndex) { _hoverIndex = h; Invalidate(); }
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                int idx = HitSlot(e.X);
+                // Only slots 0 and 1 are draggable; slot 2 ("default") is permanently locked
+                if (idx == 0 || idx == 1)
+                {
+                    var r = GetSlotRect(idx);
+                    _dragIndex = idx;
+                    _dragOffsetX = (int)(e.X - r.X);
+                    _dragDrawX = r.X;
+                    _orderDirty = false;
+                    Capture = true;
+                    Cursor = Cursors.SizeWE;
+                    Invalidate();
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            FinishDrag();
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            FinishDrag();
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_dragIndex < 0)
+            {
+                _hoverIndex = -1;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        private void FinishDrag()
+        {
+            if (_dragIndex < 0) return;
+            _dragIndex = -1;
+            Capture = false;
+            Invalidate();
+            if (_orderDirty)
+            {
+                _orderDirty = false;
+                if (OrderChanged != null) OrderChanged(this, EventArgs.Empty);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            float gap = SlotGap();
+            float sw = SlotWidth();
+            using (var chevPen = new Pen(Color.FromArgb(115, 115, 126), 1.6f))
+            {
+                chevPen.StartCap = LineCap.Round;
+                chevPen.EndCap = LineCap.Round;
+                for (int i = 0; i < 2; i++)
+                {
+                    float cx = 3f + (i + 1) * sw + i * gap + gap * 0.5f;
+                    float cy = Height * 0.5f;
+                    g.DrawLine(chevPen, cx - 2.5f, cy - 4f, cx + 2.5f, cy);
+                    g.DrawLine(chevPen, cx + 2.5f, cy, cx - 2.5f, cy + 4f);
+                }
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                var r = GetSlotRect(i);
+                if (i == _dragIndex)
+                {
+                    using (var p = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 7f))
+                    using (var pen = new Pen(Color.FromArgb(72, 72, 82), 1.1f))
+                    {
+                        pen.DashStyle = DashStyle.Dash;
+                        g.DrawPath(pen, p);
+                    }
+                    continue;
+                }
+                bool isLocked = (i == 2);
+                DrawChip(g, r, i, _order[i], !isLocked && (i == _hoverIndex), false, isLocked);
+            }
+
+            if (_dragIndex >= 0)
+            {
+                var dragRect = new RectangleF(_dragDrawX, 1f, sw, Height - 2f);
+                DrawChip(g, dragRect, _dragIndex, _order[_dragIndex], true, true, false);
+            }
+        }
+
+        private void DrawChip(Graphics g, RectangleF r, int rankIndex, string key, bool hover, bool dragging, bool locked)
+        {
+            Color bg = locked
+                ? Color.FromArgb(25, 25, 28)
+                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(46, 46, 54) : (hover ? Color.FromArgb(42, 42, 48) : Color.FromArgb(32, 32, 37))));
+            Color bd = locked
+                ? Color.FromArgb(44, 44, 50)
+                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(145, 145, 158) : (hover ? Color.FromArgb(95, 95, 108) : Color.FromArgb(56, 56, 64))));
+            Color tc = locked
+                ? Color.FromArgb(128, 128, 138)
+                : (dragging ? Color.FromArgb(14, 14, 16) : Color.FromArgb(240, 240, 244));
+            Color badgeBg = locked
+                ? Color.FromArgb(42, 42, 48)
+                : (dragging ? Color.FromArgb(24, 24, 28) : (rankIndex == 0 ? Color.FromArgb(244, 244, 245) : Color.FromArgb(62, 62, 70)));
+            Color badgeTc = locked
+                ? Color.FromArgb(128, 128, 138)
+                : (dragging ? Color.FromArgb(244, 244, 245) : (rankIndex == 0 ? Color.FromArgb(14, 14, 16) : Color.FromArgb(212, 212, 220)));
+
+            using (var p = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 7f))
+            using (var fill = new SolidBrush(bg))
+            using (var pen = new Pen(bd, dragging ? 1.4f : 1f))
+            {
+                if (locked) pen.DashStyle = DashStyle.Dot;
+                g.FillPath(fill, p);
+                g.DrawPath(pen, p);
+            }
+
+            // Rank pill (1 / 2 / 3)
+            float bSz = 16f, bx = r.X + 7f, by = r.Y + (r.Height - bSz) * 0.5f;
+            using (var bb = new SolidBrush(badgeBg))
+                g.FillEllipse(bb, bx, by, bSz, bSz);
+            using (var bf = new Font("Bahnschrift", 8.2f, FontStyle.Bold))
+            using (var bt = new SolidBrush(badgeTc))
+                g.DrawString((rankIndex + 1).ToString(), bf, bt, new RectangleF(bx, by + 0.5f, bSz, bSz), UiUtil.SfCenter);
+
+            using (var tb = new SolidBrush(tc))
+                g.DrawString(GetLabel(key), Font, tb, new RectangleF(bx + bSz + 4f, r.Y, r.Width - bSz - 22f, r.Height), UiUtil.SfNearEllipsis);
+
+            // Subtle drag-grip dots on draggable chips, or tiny padlock icon on locked slot 3
+            if (!locked)
+            {
+                float gx = r.Right - 10f, gy = r.Y + r.Height * 0.5f;
+                using (var gb = new SolidBrush(dragging ? Color.FromArgb(100, 14, 14, 16) : Color.FromArgb(120, 200, 200, 212)))
+                {
+                    g.FillEllipse(gb, gx, gy - 4f, 2.2f, 2.2f);
+                    g.FillEllipse(gb, gx, gy - 1f, 2.2f, 2.2f);
+                    g.FillEllipse(gb, gx, gy + 2f, 2.2f, 2.2f);
+                }
+            }
+            else
+            {
+                // Minimalist lock badge at right edge
+                float lx = r.Right - 13f, ly = r.Y + r.Height * 0.5f - 1f;
+                using (var lp = new Pen(Color.FromArgb(108, 108, 118), 1.2f))
+                using (var lb = new SolidBrush(Color.FromArgb(108, 108, 118)))
+                {
+                    g.DrawArc(lp, lx + 1.5f, ly - 5f, 5f, 5f, 180, 180);
+                    g.FillRectangle(lb, lx, ly - 1.5f, 8f, 6f);
+                }
+            }
+        }
+    }
 }
