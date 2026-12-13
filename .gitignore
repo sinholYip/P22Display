@@ -1,0 +1,15 @@
+# Runtime & local user files
+config.ini
+p22_status.log
+preview.jpg
+presets/
+
+# Build outputs & installer artifacts
+*.exe
+dist/
+installer/_stage/
+installer/payload.zip
+installer/_tmp_*
+
+# Proprietary third-party sensor library (copy from MSI EZ Display P22 install dir)
+HWiNFO64.dll
