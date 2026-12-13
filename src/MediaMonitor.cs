@@ -55,7 +55,8 @@ namespace P22Display
 
     /// <summary>
     /// Native Windows SMTC (GlobalSystemMediaTransportControls) monitor.
-    /// Compatible with NetEase Cloud Music, QQ Music, Spotify, Groove/Media Player, Chrome/Edge, PotPlayer, etc.
+    /// Compatible with dedicated music players (NetEase Cloud Music, QQ Music, Spotify, Kugou, Apple Music, etc.);
+    /// excludes web browsers (Chrome, Edge, Firefox, etc.) so browsing web videos never hijacks the LCD.
     /// </summary>
     sealed class MediaMonitor : IDisposable
     {
@@ -245,9 +246,13 @@ namespace P22Display
             GlobalSystemMediaTransportControlsSession current = null;
             try { current = mgr.GetCurrentSession(); } catch { }
 
+            if (current != null && IsBrowserApp(current.SourceAppUserModelId ?? ""))
+                current = null;
+
             if (current != null && IsSessionEligiblePlaying(current))
                 return current;
 
+            GlobalSystemMediaTransportControlsSession fallbackNonBrowser = current;
             try
             {
                 var all = mgr.GetSessions();
@@ -256,31 +261,57 @@ namespace P22Display
                     for (int i = 0; i < all.Count; i++)
                     {
                         var s = all[i];
-                        if (s != null && IsSessionEligiblePlaying(s))
+                        if (s == null) continue;
+                        if (IsBrowserApp(s.SourceAppUserModelId ?? "")) continue;
+                        if (IsSessionEligiblePlaying(s))
                             return s;
+                        if (fallbackNonBrowser == null)
+                            fallbackNonBrowser = s;
                     }
                 }
             }
             catch { }
 
-            return current;
+            return fallbackNonBrowser;
         }
 
         private bool IsSessionEligiblePlaying(GlobalSystemMediaTransportControlsSession s)
         {
             try
             {
+                string appId = s.SourceAppUserModelId ?? "";
+                if (IsBrowserApp(appId)) return false;
+
                 var pb = s.GetPlaybackInfo();
                 if (pb == null || pb.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                     return false;
                 if (_onlyAudioApps)
                 {
                     if (pb.PlaybackType.HasValue && pb.PlaybackType.Value == MediaPlaybackType.Video) return false;
-                    if (IsLikelyVideoPlayer(s.SourceAppUserModelId ?? "")) return false;
+                    if (IsLikelyVideoPlayer(appId)) return false;
                 }
                 return true;
             }
             catch { return false; }
+        }
+
+        private static bool IsBrowserApp(string appId)
+        {
+            if (string.IsNullOrEmpty(appId)) return false;
+            string s = appId.ToLowerInvariant();
+            return s.Contains("chrome") ||
+                   s.Contains("msedge") ||
+                   s.Contains("microsoftedge") ||
+                   s.Contains("firefox") ||
+                   s.Contains("brave") ||
+                   s.Contains("opera") ||
+                   s.Contains("vivaldi") ||
+                   s.Contains("qqbrowser") ||
+                   s.Contains("360se") ||
+                   s.Contains("360chrome") ||
+                   s.Contains("sogouexplorer") ||
+                   s.Contains("yandex") ||
+                   s.Contains("browser");
         }
 
         private static bool IsLikelyVideoPlayer(string appId)

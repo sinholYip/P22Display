@@ -1032,7 +1032,7 @@ namespace P22Display
 
             _lblMusicLive = new Label
             {
-                Text = "等待媒体播放（兼容网易云、QQ音乐、Spotify、Chrome/Edge）",
+                Text = "等待音乐播放（兼容网易云、QQ音乐、Spotify、酷狗、Apple Music 等）",
                 Font = new Font("Microsoft YaHei UI", 8.2f),
                 ForeColor = TextSecondary,
                 BackColor = BgCard,
@@ -1900,7 +1900,7 @@ namespace P22Display
                             }
                             else
                             {
-                                _lblMusicLive.Text = "等待媒体播放（兼容网易云、QQ音乐、Spotify、Chrome/Edge）";
+                                _lblMusicLive.Text = "等待音乐播放（兼容网易云、QQ音乐、Spotify、酷狗、Apple Music 等）";
                             }
 
                             if (connected && sendOk)
