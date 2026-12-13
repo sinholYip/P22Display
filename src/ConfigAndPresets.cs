@@ -263,7 +263,20 @@ namespace P22Display
             sb.AppendLine("NightEndHour=" + NightEndHour);
             sb.AppendLine("NightBrightness=" + NightBrightness);
 
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+            try
+            {
+                if (File.Exists(path))
+                    File.Replace(tmp, path, null, true);
+                else
+                    File.Move(tmp, path);
+            }
+            catch
+            {
+                File.Copy(tmp, path, true);
+                try { File.Delete(tmp); } catch { }
+            }
         }
 
         public void ApplyDisplayPresetFrom(AppConfig src, string presetName)
@@ -458,10 +471,7 @@ namespace P22Display
                 using (var renderer = new FrameRenderer(cfg))
                 {
                     if (renderer.IsVideo)
-                    {
-                        for (int i = 0; i < 12; i++)
-                            using (var skip = renderer.RenderBitmap(DateTime.Now, sample, null, null, 0f, false)) { }
-                    }
+                        renderer.AdvanceVideoFrames(12);
                     using (var full = renderer.RenderBitmap(DateTime.Now, sample, null, null, 0f, false))
                     using (var thumb = ResizeSquare(full, 160))
                         thumb.Save(thumbPath, ImageFormat.Jpeg);

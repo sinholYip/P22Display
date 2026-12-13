@@ -91,11 +91,22 @@ namespace P22Display
         private volatile bool _disposed;
         private volatile float _sensitivity = 1.2f;
         private float _bassLevel;
-        private DateTime _lastAudioUtc = DateTime.MinValue;
+        private volatile bool _hasVisibleEnergy;
+        private long _lastAudioTicks;
         private readonly AutoResetEvent _wake = new AutoResetEvent(false);
         private Thread _thread;
 
-        public bool IsActive { get { return _enabled && (DateTime.UtcNow - _lastAudioUtc).TotalSeconds < 1.2; } }
+        public bool IsActive
+        {
+            get
+            {
+                if (!_enabled) return false;
+                long last = Interlocked.Read(ref _lastAudioTicks);
+                if (last == 0) return false;
+                return (double)(System.Diagnostics.Stopwatch.GetTimestamp() - last) / System.Diagnostics.Stopwatch.Frequency < 1.2;
+            }
+        }
+        public bool HasVisibleEnergy { get { return _enabled && _hasVisibleEnergy; } }
 
         public AudioSpectrumAnalyzer()
         {
@@ -122,6 +133,7 @@ namespace P22Display
                 {
                     Array.Clear(_bands, 0, _bands.Length);
                     _bassLevel = 0f;
+                    _hasVisibleEnergy = false;
                 }
             }
             if (enabled != prev)
@@ -368,7 +380,7 @@ namespace P22Display
             }
 
             if (energy > 1e-6)
-                _lastAudioUtc = DateTime.UtcNow;
+                Interlocked.Exchange(ref _lastAudioTicks, System.Diagnostics.Stopwatch.GetTimestamp());
         }
 
         private void ComputeFftAndSmooth(int sampleRate)
@@ -421,14 +433,20 @@ namespace P22Display
 
             lock (_lock)
             {
+                bool any = false;
                 for (int b = 0; b < BandCount; b++)
                 {
                     float cur = _bands[b];
                     float nxt = _rawBands[b];
-                    _bands[b] = nxt > cur ? (cur * 0.35f + nxt * 0.65f) : (cur * 0.80f + nxt * 0.20f);
-                    if (_bands[b] < 0.008f) _bands[b] = 0f;
+                    float val = nxt > cur ? (cur * 0.35f + nxt * 0.65f) : (cur * 0.80f + nxt * 0.20f);
+                    if (val < 0.008f) val = 0f;
+                    else any = true;
+                    _bands[b] = val;
                 }
                 _bassLevel = newBass > _bassLevel ? (_bassLevel * 0.30f + newBass * 0.70f) : (_bassLevel * 0.84f + newBass * 0.16f);
+                if (_bassLevel < 0.008f) _bassLevel = 0f;
+                else any = true;
+                _hasVisibleEnergy = any;
             }
         }
 
@@ -436,13 +454,17 @@ namespace P22Display
         {
             lock (_lock)
             {
+                bool any = false;
                 for (int i = 0; i < BandCount; i++)
                 {
                     _bands[i] *= 0.82f;
                     if (_bands[i] < 0.008f) _bands[i] = 0f;
+                    else any = true;
                 }
                 _bassLevel *= 0.84f;
                 if (_bassLevel < 0.008f) _bassLevel = 0f;
+                else any = true;
+                _hasVisibleEnergy = any;
             }
         }
 
@@ -452,6 +474,7 @@ namespace P22Display
             {
                 Array.Clear(_bands, 0, _bands.Length);
                 _bassLevel = 0f;
+                _hasVisibleEnergy = false;
             }
         }
 

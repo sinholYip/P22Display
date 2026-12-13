@@ -26,6 +26,7 @@ namespace P22Display
 
         private Bitmap _canvas;
         private Bitmap _staticBase;
+        private Bitmap _vinylDiscCache;
         private string _staticBaseKey = "";
         private readonly MemoryStream _jpegStream = new MemoryStream(65536);
         private EncoderParameters _jpegParams;
@@ -38,6 +39,13 @@ namespace P22Display
 
         public bool IsAnimatedMedia { get { return _isAnimatedGif || (_videoPlayer != null && _videoPlayer.IsLoaded); } }
         public bool IsVideo { get { return _videoPlayer != null && _videoPlayer.IsLoaded; } }
+
+        public void AdvanceVideoFrames(int count)
+        {
+            if (_videoPlayer == null || !_videoPlayer.IsLoaded) return;
+            for (int i = 0; i < count; i++)
+                _videoPlayer.ReadNextFrame();
+        }
 
         public FrameRenderer(AppConfig cfg)
         {
@@ -1015,7 +1023,60 @@ namespace P22Display
                 g.DrawString(subInfo, _microFont, sb, new RectangleF(120, subY, Size - 240, 24), UiUtil.SfCenter);
         }
 
-        private static void DrawVinylDisc(Graphics g, float cx, float cy, float discD, Bitmap cover, float angleDeg, bool isPlaying, float bassLevel)
+        private Bitmap EnsureVinylDiscCache(int discD)
+        {
+            int sz = discD + 4;
+            if (_vinylDiscCache != null && _vinylDiscCache.Width == sz) return _vinylDiscCache;
+            if (_vinylDiscCache != null) _vinylDiscCache.Dispose();
+
+            _vinylDiscCache = new Bitmap(sz, sz, PixelFormat.Format32bppArgb);
+            float cx = sz * 0.5f, cy = sz * 0.5f, r = discD * 0.5f;
+            using (var g = Graphics.FromImage(_vinylDiscCache))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                using (var vinylBg = new SolidBrush(Color.FromArgb(16, 16, 19)))
+                    g.FillEllipse(vinylBg, cx - r, cy - r, discD, discD);
+
+                using (var groovePen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f))
+                {
+                    for (float gr = r - 8f; gr > 76f; gr -= 6.5f)
+                        g.DrawEllipse(groovePen, cx - gr, cy - gr, gr * 2f, gr * 2f);
+                }
+
+                GraphicsState sheenState = g.Save();
+                using (var discClip = new GraphicsPath())
+                {
+                    discClip.AddEllipse(cx - r, cy - r, discD, discD);
+                    g.SetClip(discClip);
+                    using (var sheen = new LinearGradientBrush(new RectangleF(cx - r, cy - r, discD, discD),
+                        Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 35f))
+                    {
+                        sheen.InterpolationColors = new ColorBlend
+                        {
+                            Positions = new float[] { 0f, 0.42f, 0.50f, 0.58f, 1f },
+                            Colors = new Color[]
+                            {
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(34, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255)
+                            }
+                        };
+                        g.FillEllipse(sheen, cx - r, cy - r, discD, discD);
+                    }
+                }
+                g.Restore(sheenState);
+
+                using (var outerRim = new Pen(Color.FromArgb(95, 255, 255, 255), 1.6f))
+                    g.DrawEllipse(outerRim, cx - r, cy - r, discD, discD);
+            }
+            return _vinylDiscCache;
+        }
+
+        private void DrawVinylDisc(Graphics g, float cx, float cy, float discD, Bitmap cover, float angleDeg, bool isPlaying, float bassLevel)
         {
             float r = discD * 0.5f;
 
@@ -1029,45 +1090,9 @@ namespace P22Display
                     g.DrawEllipse(gp, cx - r, cy - r, discD, discD);
             }
 
-            // Outer vinyl rim & body
-            using (var vinylBg = new SolidBrush(Color.FromArgb(16, 16, 19)))
-                g.FillEllipse(vinylBg, cx - r, cy - r, discD, discD);
-
-            // Concentric vinyl grooves
-            using (var groovePen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f))
-            {
-                for (float gr = r - 8f; gr > 76f; gr -= 6.5f)
-                    g.DrawEllipse(groovePen, cx - gr, cy - gr, gr * 2f, gr * 2f);
-            }
-
-            // Subtle vinyl specular sheen (diagonal light band)
-            GraphicsState sheenState = g.Save();
-            using (var discClip = new GraphicsPath())
-            {
-                discClip.AddEllipse(cx - r, cy - r, discD, discD);
-                g.SetClip(discClip);
-                using (var sheen = new LinearGradientBrush(new RectangleF(cx - r, cy - r, discD, discD),
-                    Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 35f))
-                {
-                    sheen.InterpolationColors = new ColorBlend
-                    {
-                        Positions = new float[] { 0f, 0.42f, 0.50f, 0.58f, 1f },
-                        Colors = new Color[]
-                        {
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(34, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255)
-                        }
-                    };
-                    g.FillEllipse(sheen, cx - r, cy - r, discD, discD);
-                }
-            }
-            g.Restore(sheenState);
-
-            using (var outerRim = new Pen(Color.FromArgb(95, 255, 255, 255), 1.6f))
-                g.DrawEllipse(outerRim, cx - r, cy - r, discD, discD);
+            // Blit pre-rendered static vinyl grooves + specular sheen in a single fast call!
+            Bitmap discBmp = EnsureVinylDiscCache((int)discD);
+            g.DrawImageUnscaled(discBmp, (int)Math.Round(cx - discBmp.Width * 0.5f), (int)Math.Round(cy - discBmp.Height * 0.5f));
 
             // Rotating center album artwork
             float coverD = 152f, coverR = coverD * 0.5f;
@@ -1266,6 +1291,7 @@ namespace P22Display
         {
             DisposeFonts();
             InvalidateStaticBase();
+            if (_vinylDiscCache != null) { _vinylDiscCache.Dispose(); _vinylDiscCache = null; }
             if (_canvas != null) { _canvas.Dispose(); _canvas = null; }
             if (_bgImage != null) { _bgImage.Dispose(); _bgImage = null; }
             if (_bgStream != null) { _bgStream.Dispose(); _bgStream = null; }

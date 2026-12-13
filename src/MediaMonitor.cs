@@ -32,7 +32,8 @@ namespace P22Display
             if (IsPlaying && PositionTimestampUtc != DateTime.MinValue)
             {
                 double dt = (utcNow - PositionTimestampUtc).TotalSeconds;
-                if (dt > 0 && dt < 30) pos += dt;
+                double maxExtrapolate = DurationSec > 0 ? (DurationSec + 10.0) : 7200.0;
+                if (dt > 0 && dt <= maxExtrapolate) pos += dt;
             }
             if (DurationSec > 0 && pos > DurationSec) pos = DurationSec;
             if (pos < 0) pos = 0;

@@ -14,6 +14,9 @@ namespace P22Display
         public const int WTS_SESSION_LOCK = 0x7;
         public const int WTS_SESSION_UNLOCK = 0x8;
         public const int WM_POWERBROADCAST = 0x0218;
+        public const int PBT_APMSUSPEND = 0x0004;
+        public const int PBT_APMRESUMESUSPEND = 0x0007;
+        public const int PBT_APMRESUMEAUTOMATIC = 0x0012;
         public const int PBT_POWERSETTINGCHANGE = 0x8013;
 
         private static Guid GUID_CONSOLE_DISPLAY_STATE = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47");
@@ -63,6 +66,7 @@ namespace P22Display
         public volatile bool IsSessionLocked;
         public volatile bool IsDisplayOff;
         public volatile bool IsFullscreenActive;
+        public volatile bool ResumeReconnectPending;
         public string FullscreenAppName = "";
 
         public void AttachWindow(IntPtr hwnd)
@@ -97,19 +101,29 @@ namespace P22Display
                 if (code == WTS_SESSION_LOCK) { IsSessionLocked = true; return true; }
                 if (code == WTS_SESSION_UNLOCK) { IsSessionLocked = false; return true; }
             }
-            else if (msg == WM_POWERBROADCAST && wParam.ToInt32() == PBT_POWERSETTINGCHANGE && lParam != IntPtr.Zero)
+            else if (msg == WM_POWERBROADCAST)
             {
-                try
+                int pbt = wParam.ToInt32();
+                if (pbt == PBT_APMRESUMEAUTOMATIC || pbt == PBT_APMRESUMESUSPEND)
                 {
-                    var ps = (POWERBROADCAST_SETTING)Marshal.PtrToStructure(lParam, typeof(POWERBROADCAST_SETTING));
-                    if (ps.PowerSetting == GUID_CONSOLE_DISPLAY_STATE)
-                    {
-                        // 0 = Off, 1 = On, 2 = Dimmed
-                        IsDisplayOff = (ps.Data == 0);
-                        return true;
-                    }
+                    IsDisplayOff = false;
+                    ResumeReconnectPending = true;
+                    return true;
                 }
-                catch { }
+                if (pbt == PBT_POWERSETTINGCHANGE && lParam != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var ps = (POWERBROADCAST_SETTING)Marshal.PtrToStructure(lParam, typeof(POWERBROADCAST_SETTING));
+                        if (ps.PowerSetting == GUID_CONSOLE_DISPLAY_STATE)
+                        {
+                            // 0 = Off, 1 = On, 2 = Dimmed
+                            IsDisplayOff = (ps.Data == 0);
+                            return true;
+                        }
+                    }
+                    catch { }
+                }
             }
             return false;
         }

@@ -460,6 +460,7 @@ namespace P22Display
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; DialogResult = DialogResult.OK; Close(); }
                 else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
             };
+            Shown += (s, e) => { _txt.Focus(); _txt.SelectAll(); };
         }
 
         protected override void OnHandleCreated(EventArgs e)

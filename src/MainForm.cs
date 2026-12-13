@@ -15,6 +15,7 @@ namespace P22Display
     sealed class MainForm : Form
     {
         private const string TaskName = "MSI_P22_CustomDisplay";
+        private const int WM_DEVICECHANGE = 0x0219;
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
 
@@ -58,21 +59,23 @@ namespace P22Display
         private bool _updatingUi, _forceExit;
         private readonly bool _startMinimized, _previewOnly;
         private bool _allowVisible;
+        private readonly Stopwatch _monoClock = Stopwatch.StartNew();
         private int _sensorRetryCount;
-        private DateTime _lastSensorRetry = DateTime.MinValue;
+        private long _lastSensorRetryMs = -100000;
         private SensorData _lastData;
-        private DateTime _lastSensorRead = DateTime.MinValue;
-        private DateTime _lastFsPoll = DateTime.MinValue;
+        private long _lastSensorReadMs = -100000;
+        private long _lastFsPollMs = -100000;
         private int _configRev;
         private string _lastFrameKey = "";
-        private DateTime _lastUsbPush = DateTime.MinValue;
-        private DateTime _lastUsbErrLog = DateTime.MinValue;
+        private long _lastUsbPushMs = -100000;
+        private long _lastUsbErrLogMs = -100000;
+        private long _lastUsbConnectAttemptMs = -100000;
         private bool _previewHasFrame;
 
         // Vinyl animation & spectrum buffer
         private readonly float[] _spectrumBuf = new float[AudioSpectrumAnalyzer.BandCount];
         private float _vinylAngleDeg;
-        private DateTime _lastVinylTickUtc = DateTime.UtcNow;
+        private long _lastVinylTickMs;
 
         // Dynamic runtime override preset cache (for Lock / Fullscreen auto-switch)
         private string _overridePresetName = "";
@@ -387,7 +390,7 @@ namespace P22Display
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.0 — 同屏控制面板";
+            Text = "P22 Display v2.0.1 — 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -1619,9 +1622,9 @@ namespace P22Display
 
         private int EffectiveIntervalMs(AppConfig eff, bool forceMusic, bool musicPlaying)
         {
-            if (eff.AudioSpectrumEnabled && _audioSpectrum != null && _audioSpectrum.IsActive)
+            if (eff.AudioSpectrumEnabled && _audioSpectrum != null && (_audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy))
                 return 55;
-            if ((forceMusic || eff.DialLayout == 5) && eff.MusicSpinVinyl && musicPlaying)
+            if ((forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying)
                 return 55;
             if (_renderer.IsVideo)
                 return Math.Max(40, 1000 / Math.Max(10, Math.Min(24, eff.VideoFps)));
@@ -1678,10 +1681,11 @@ namespace P22Display
             {
                 DateTime now = DateTime.Now;
                 DateTime utcNow = DateTime.UtcNow;
+                long monoMs = _monoClock.ElapsedMilliseconds;
 
-                if ((now - _lastFsPoll).TotalMilliseconds >= 900)
+                if (monoMs - _lastFsPollMs >= 900)
                 {
-                    _lastFsPoll = now;
+                    _lastFsPollMs = monoMs;
                     if (_config.FullscreenAutoSwitch)
                         _automation.PollFullscreen();
                     else
@@ -1695,11 +1699,21 @@ namespace P22Display
                 {
                     if (_disposing) return 500;
 
+                    // Proactively reset stale WinUSB handle after Windows Sleep/Hibernate resume
+                    if (_automation.ResumeReconnectPending)
+                    {
+                        _automation.ResumeReconnectPending = false;
+                        _usb.Disconnect();
+                        Interlocked.Exchange(ref _lastUsbConnectAttemptMs, -100000);
+                        _lastFrameKey = "";
+                        WriteDiagLog("System resumed from sleep: refreshing USB connection");
+                    }
+
                     if ((!_sensors.HwInfoReady || !_sensors.NvmlReady) &&
                         _sensorRetryCount < 6 &&
-                        (now - _lastSensorRetry).TotalSeconds >= 10)
+                        (monoMs - _lastSensorRetryMs) >= 10000)
                     {
-                        _lastSensorRetry = now;
+                        _lastSensorRetryMs = monoMs;
                         _sensorRetryCount++;
                         _sensors.Initialize();
                     }
@@ -1715,21 +1729,19 @@ namespace P22Display
                         ? Math.Max(450, eff.RefreshMs)
                         : Math.Max(150, eff.RefreshMs - 80);
 
-                    if ((now - _lastSensorRead).TotalMilliseconds >= sensorMinInterval)
+                    if ((monoMs - _lastSensorReadMs) >= sensorMinInterval)
                     {
                         _lastData = _sensors.Read();
-                        _lastSensorRead = now;
+                        _lastSensorReadMs = monoMs;
                     }
                     data = _lastData;
 
-                    // Advance vinyl rotation angle smoothly
-                    double dtVinyl = (utcNow - _lastVinylTickUtc).TotalSeconds;
-                    _lastVinylTickUtc = utcNow;
-                    if (effScreenOn && (forceMusic || eff.DialLayout == 5) && eff.MusicSpinVinyl && musicPlaying)
-                    {
-                        if (dtVinyl > 0 && dtVinyl < 0.5)
-                            _vinylAngleDeg = (_vinylAngleDeg + (float)(dtVinyl * 34.0)) % 360f;
-                    }
+                    // Advance vinyl rotation angle smoothly (only in Classic Vinyl style 0!)
+                    bool spinningVinyl = effScreenOn && (forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying;
+                    long dtVinylMs = monoMs - _lastVinylTickMs;
+                    _lastVinylTickMs = monoMs;
+                    if (spinningVinyl && dtVinylMs > 0 && dtVinylMs < 500)
+                        _vinylAngleDeg = (_vinylAngleDeg + (float)(dtVinylMs * 0.034)) % 360f;
 
                     float bassLevel = 0f;
                     float[] specPtr = null;
@@ -1738,11 +1750,13 @@ namespace P22Display
                     {
                         _audioSpectrum.CopySpectrum(_spectrumBuf, out bassLevel);
                         specPtr = _spectrumBuf;
-                        spectrumMoving = _audioSpectrum.IsActive || bassLevel > 0.01f;
+                        spectrumMoving = _audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy;
                     }
 
-                    if (!_usb.IsConnected)
+                    // Throttled USB reconnect (1.5s backoff when unplugged, instant on WM_DEVICECHANGE hotplug)
+                    if (!_usb.IsConnected && (monoMs - Interlocked.Read(ref _lastUsbConnectAttemptMs)) >= 1500)
                     {
+                        Interlocked.Exchange(ref _lastUsbConnectAttemptMs, monoMs);
                         if (_usb.Connect())
                         {
                             _lastFrameKey = "";
@@ -1753,7 +1767,7 @@ namespace P22Display
                     connected = _usb.IsConnected;
                     nextWaitMs = effScreenOn ? EffectiveIntervalMs(eff, forceMusic, musicPlaying) : 500;
 
-                    // Dirty-frame check for static screens (zero GDI/JPEG overhead + 1.0s USB keep-alive)
+                    // Dirty-frame check for static screens (zero GDI/JPEG overhead + monotonic 1.0s USB keep-alive)
                     int cInt = data.CpuTemp.HasValue ? (int)Math.Round(data.CpuTemp.Value) : -999;
                     int gInt = data.GpuTemp.HasValue ? (int)Math.Round(data.GpuTemp.Value) : -999;
                     int cuInt = data.CpuUsage.HasValue ? (int)Math.Round(data.CpuUsage.Value) : -1;
@@ -1767,8 +1781,8 @@ namespace P22Display
                                       timeKey + "|" + now.Day + "|" + cInt + "|" + gInt + "|" + cuInt + "|" + guInt + "|" + rmInt + "|" +
                                       (effScreenOn ? effBrightness : 0) + "|" + eff.SleepMode + "|" + mediaKey;
 
-                    bool dynamicFrame = effScreenOn && (_renderer.IsAnimatedMedia || spectrumMoving || ((forceMusic || eff.DialLayout == 5) && eff.MusicSpinVinyl && musicPlaying));
-                    bool needHeartbeat = (now - _lastUsbPush).TotalSeconds >= 1.0;
+                    bool dynamicFrame = effScreenOn && (_renderer.IsAnimatedMedia || spectrumMoving || spinningVinyl);
+                    bool needHeartbeat = (monoMs - _lastUsbPushMs) >= 1000;
                     bool previewNeedsInit = wantPreview && !_previewHasFrame;
                     bool isStaticUnchanged = !dynamicFrame && connected && !previewNeedsInit && frameKey == _lastFrameKey;
 
@@ -1781,7 +1795,7 @@ namespace P22Display
                         }
                         else if (_usb.CanResendLastFrame && _usb.ResendLastFrame())
                         {
-                            _lastUsbPush = now;
+                            _lastUsbPushMs = monoMs;
                             didSkip = true;
                             sendOk = true;
                         }
@@ -1814,11 +1828,11 @@ namespace P22Display
                             if (sendOk)
                             {
                                 _lastFrameKey = frameKey;
-                                _lastUsbPush = now;
+                                _lastUsbPushMs = monoMs;
                             }
-                            else if ((now - _lastUsbErrLog).TotalSeconds >= 10)
+                            else if ((monoMs - _lastUsbErrLogMs) >= 10000)
                             {
-                                _lastUsbErrLog = now;
+                                _lastUsbErrLogMs = monoMs;
                                 WriteDiagLog("USB Send Failed: " + _usb.LastError);
                             }
                         }
@@ -1973,6 +1987,11 @@ namespace P22Display
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_DEVICECHANGE)
+            {
+                Interlocked.Exchange(ref _lastUsbConnectAttemptMs, -100000);
+                TriggerFramePush();
+            }
             if (_automation != null && _automation.HandleWndMessage(m.Msg, m.WParam, m.LParam))
                 TriggerFramePush();
 
