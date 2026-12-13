@@ -91,6 +91,7 @@ namespace P22Display
         public bool FullscreenAutoSwitch = false;
         public string FullscreenPresetName = "";
         public bool GameBlurBackdrop = true;
+        public int GameBgBrightness = 75;   // 20 .. 100
         public string DisplayPriority = "music,game,default";
         public bool NightDimEnabled = false;
         public int NightStartHour = 22;     // 0 .. 23
@@ -188,6 +189,7 @@ namespace P22Display
                         case "fullscreenautoswitch": FullscreenAutoSwitch = ParseBool(val, false); break;
                         case "fullscreenpresetname": FullscreenPresetName = val; break;
                         case "gameblurbackdrop": GameBlurBackdrop = ParseBool(val, true); break;
+                        case "gamebgbrightness": GameBgBrightness = Clamp(ParseInt(val, 75), 20, 100); break;
                         case "displaypriority": DisplayPriority = string.Join(",", NormalizePriority(val)); break;
                         case "nightdimenabled": NightDimEnabled = ParseBool(val, false); break;
                         case "nightstarthour": NightStartHour = Clamp(ParseInt(val, 22), 0, 23); break;
@@ -263,6 +265,7 @@ namespace P22Display
             sb.AppendLine("FullscreenAutoSwitch=" + (FullscreenAutoSwitch ? "true" : "false"));
             sb.AppendLine("FullscreenPresetName=" + (FullscreenPresetName ?? ""));
             sb.AppendLine("GameBlurBackdrop=" + (GameBlurBackdrop ? "true" : "false"));
+            sb.AppendLine("GameBgBrightness=" + GameBgBrightness);
             sb.AppendLine("DisplayPriority=" + string.Join(",", NormalizePriority(DisplayPriority)));
             sb.AppendLine("NightDimEnabled=" + (NightDimEnabled ? "true" : "false"));
             sb.AppendLine("NightStartHour=" + NightStartHour);

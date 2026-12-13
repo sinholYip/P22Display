@@ -121,8 +121,8 @@ namespace P22Display
         private MonoPriorityBar _priorityBar;
         private MonoDropdown _ddLockPreset, _ddFsPreset, _ddNightStart, _ddNightEnd;
         private MonoToggle _togFsAuto, _togGameBlur, _togNightDim;
-        private MonoSlider _sldNightBright;
-        private Label _lblNightBrightVal;
+        private MonoSlider _sldGameBgBright, _sldNightBright;
+        private Label _lblGameBgBrightVal, _lblNightBrightVal;
 
         private static readonly string[] DialTitles =
         {
@@ -274,7 +274,7 @@ namespace P22Display
                 CreateDemoCoverBitmaps(out tmpSq, out tmpFull, out tmpBlur);
                 if (tmpFull != null)
                 {
-                    demoGameBg = GameBackdropProvider.BuildBlurredBitmap(tmpFull, 0.44f, false);
+                    demoGameBg = GameBackdropProvider.BuildBlurredBitmap(tmpFull, _config.GameBgBrightness, false);
                     tmpFull.Dispose();
                 }
                 if (tmpSq != null) tmpSq.Dispose();
@@ -406,7 +406,7 @@ namespace P22Display
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.0.3 — 同屏控制面板";
+            Text = "P22 Display v2.0.4 — 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -1025,23 +1025,23 @@ namespace P22Display
         // -------------------- TAB 3: 音乐与联动 --------------------
         private void BuildTab3MusicAuto(Panel page, int rw)
         {
-            // Card 1: SMTC Music Mode (y=0, h=198)
-            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 198) };
+            // Card 1: SMTC Music Mode (y=0, h=190)
+            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 190) };
             page.Controls.Add(cardMusic);
             AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）");
 
-            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 35, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
-            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 35, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
-            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 62, 228, v => ApplyChange(c => c.MusicSpinVinyl = v));
-            _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 62, 228, v => ApplyChange(c => c.MusicShowProgress = v));
+            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 34, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
+            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 34, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
+            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 60, 228, v => ApplyChange(c => c.MusicSpinVinyl = v));
+            _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 60, 228, v => ApplyChange(c => c.MusicShowProgress = v));
 
-            AddFieldLabel(cardMusic, "风格", 20, 94, 68);
-            _segMusicStyle = new MonoSegmented { Location = new Point(92, 91), Size = new Size(404, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "风格", 20, 91, 68);
+            _segMusicStyle = new MonoSegmented { Location = new Point(92, 88), Size = new Size(404, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
             _segMusicStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.MusicStyle = _segMusicStyle.SelectedIndex); };
             cardMusic.Controls.Add(_segMusicStyle);
 
-            AddFieldLabel(cardMusic, "暂停回切", 20, 128, 68);
-            _segMusicGrace = new MonoSegmented { Location = new Point(92, 125), Size = new Size(404, 28), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "暂停回切", 20, 124, 68);
+            _segMusicGrace = new MonoSegmented { Location = new Point(92, 121), Size = new Size(404, 28), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
             _segMusicGrace.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1052,8 +1052,8 @@ namespace P22Display
 
             var musicStatusPill = new RoundedCard
             {
-                Location = new Point(20, 161),
-                Size = new Size(476, 26),
+                Location = new Point(20, 155),
+                Size = new Size(476, 25),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
                 Radius = UiTheme.RadiusControl
@@ -1066,22 +1066,22 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 8f),
                 ForeColor = TextSecondary,
                 BackColor = BgSubtle,
-                Location = new Point(10, 3),
+                Location = new Point(10, 2),
                 Size = new Size(456, 20),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
             };
             musicStatusPill.Controls.Add(_lblMusicLive);
 
-            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=210, h=292)
-            var cardAuto = new RoundedCard { Location = new Point(0, 210), Size = new Size(rw, 292) };
+            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=200, h=302)
+            var cardAuto = new RoundedCard { Location = new Point(0, 200), Size = new Size(rw, 302) };
             page.Controls.Add(cardAuto);
-            AddCardTitle(cardAuto, "显示优先级、场景联动与夜间调光", 380);
+            AddCardTitle(cardAuto, "显示优先级、游戏进程联动与夜间调光", 400);
 
-            AddFieldLabel(cardAuto, "优先级", 20, 39, 68);
+            AddFieldLabel(cardAuto, "优先级", 20, 38, 68);
             _priorityBar = new MonoPriorityBar
             {
-                Location = new Point(92, 36),
+                Location = new Point(92, 35),
                 Size = new Size(404, 28),
                 BackColor = BgCard
             };
@@ -1091,30 +1091,41 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_priorityBar);
 
-            AddFieldLabel(cardAuto, "息屏锁屏", 20, 74, 68);
-            _segLockAction = new MonoSegmented { Location = new Point(92, 71), Size = new Size(248, 28), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "息屏锁屏", 20, 72, 68);
+            _segLockAction = new MonoSegmented { Location = new Point(92, 69), Size = new Size(248, 28), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
             _segLockAction.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockDisplayAction = _segLockAction.SelectedIndex); };
             cardAuto.Controls.Add(_segLockAction);
 
-            _ddLockPreset = new MonoDropdown { Location = new Point(348, 71), Size = new Size(148, 28), BackColor = BgCard };
+            _ddLockPreset = new MonoDropdown { Location = new Point(348, 69), Size = new Size(148, 28), BackColor = BgCard };
             _ddLockPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockPresetName = _ddLockPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddLockPreset);
 
-            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 106, 250, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
-            _ddFsPreset = new MonoDropdown { Location = new Point(280, 105), Size = new Size(216, 28), BackColor = BgCard };
+            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 103, 250, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
+            _ddFsPreset = new MonoDropdown { Location = new Point(280, 102), Size = new Size(216, 28), BackColor = BgCard };
             _ddFsPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.FullscreenPresetName = _ddFsPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddFsPreset);
 
-            _togGameBlur = CreateToggle(cardAuto, "启动游戏时显示模糊游戏封面 / 图标背景（数据不变）", 20, 137, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
+            _togGameBlur = CreateToggle(cardAuto, "监控游戏进程显示模糊封面 / 图标背景（数据不变）", 20, 134, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
 
-            AddHairline(cardAuto, 20, 169, rw - 40);
+            AddFieldLabel(cardAuto, "背景明暗", 20, 164, 68);
+            _sldGameBgBright = new MonoSlider { Location = new Point(92, 163), Size = new Size(348, 24), Minimum = 20, Maximum = 100, BackColor = BgCard };
+            _sldGameBgBright.ValueChanged += (s, e) =>
+            {
+                if (_updatingUi) return;
+                _lblGameBgBrightVal.Text = _sldGameBgBright.Value + "%";
+                ApplyChange(c => c.GameBgBrightness = _sldGameBgBright.Value);
+            };
+            cardAuto.Controls.Add(_sldGameBgBright);
+            _lblGameBgBrightVal = AddValueLabel(cardAuto, "75%", 446, 164, 50, TextPrimary);
 
-            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 179, 224, v => ApplyChange(c => c.NightDimEnabled = v));
+            AddHairline(cardAuto, 20, 192, rw - 40);
+
+            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 201, 224, v => ApplyChange(c => c.NightDimEnabled = v));
 
             string[] hours = new string[24];
             for (int h = 0; h < 24; h++) hours[h] = h.ToString("00") + ":00";
 
-            _ddNightStart = new MonoDropdown { Location = new Point(264, 178), Size = new Size(100, 28), BackColor = BgCard };
+            _ddNightStart = new MonoDropdown { Location = new Point(264, 200), Size = new Size(100, 28), BackColor = BgCard };
             _ddNightStart.SetItems(hours);
             _ddNightStart.SelectedChanged += (s, e) =>
             {
@@ -1132,12 +1143,12 @@ namespace P22Display
                 ForeColor = TextDim,
                 BackColor = BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                Location = new Point(366, 181),
+                Location = new Point(366, 203),
                 Size = new Size(28, 22),
                 TextAlign = ContentAlignment.MiddleCenter
             });
 
-            _ddNightEnd = new MonoDropdown { Location = new Point(396, 178), Size = new Size(100, 28), BackColor = BgCard };
+            _ddNightEnd = new MonoDropdown { Location = new Point(396, 200), Size = new Size(100, 28), BackColor = BgCard };
             _ddNightEnd.SetItems(hours);
             _ddNightEnd.SelectedChanged += (s, e) =>
             {
@@ -1149,8 +1160,8 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_ddNightEnd);
 
-            AddFieldLabel(cardAuto, "夜间亮度", 20, 215, 68);
-            _sldNightBright = new MonoSlider { Location = new Point(92, 214), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "夜间亮度", 20, 234, 68);
+            _sldNightBright = new MonoSlider { Location = new Point(92, 233), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
             _sldNightBright.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -1158,12 +1169,12 @@ namespace P22Display
                 ApplyChange(c => c.NightBrightness = _sldNightBright.Value);
             };
             cardAuto.Controls.Add(_sldNightBright);
-            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 215, 50, TextPrimary);
+            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 234, 50, TextPrimary);
 
             var autoStatusPill = new RoundedCard
             {
-                Location = new Point(20, 249),
-                Size = new Size(476, 28),
+                Location = new Point(20, 265),
+                Size = new Size(476, 26),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
                 Radius = UiTheme.RadiusControl
@@ -1176,7 +1187,7 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 7.9f),
                 ForeColor = TextDim,
                 BackColor = BgSubtle,
-                Location = new Point(10, 4),
+                Location = new Point(10, 3),
                 Size = new Size(456, 20),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
@@ -1461,6 +1472,8 @@ namespace P22Display
                 _togFsAuto.Checked = _config.FullscreenAutoSwitch;
                 _ddFsPreset.SelectedItem = _config.FullscreenPresetName;
                 _togGameBlur.Checked = _config.GameBlurBackdrop;
+                _sldGameBgBright.Value = _config.GameBgBrightness;
+                _lblGameBgBrightVal.Text = _config.GameBgBrightness + "%";
                 _togNightDim.Checked = _config.NightDimEnabled;
                 _ddNightStart.SelectedItem = _config.NightStartHour.ToString("00") + ":00";
                 _ddNightEnd.SelectedItem = _config.NightEndHour.ToString("00") + ":00";
@@ -1639,15 +1652,16 @@ namespace P22Display
                     }
                 }
             }
-            // 2. Fullscreen Game / App preset override rule
-            else if (_config.FullscreenAutoSwitch && _automation.IsFullscreenActive && !string.IsNullOrEmpty(_config.FullscreenPresetName))
+            // 2. Fullscreen Game / App preset override rule (also stays locked while game process runs!)
+            else if (_config.FullscreenAutoSwitch && (_automation.IsFullscreenActive || _automation.IsGameRunning) && !string.IsNullOrEmpty(_config.FullscreenPresetName))
             {
                 var p = GetCachedOverridePreset(_config.FullscreenPresetName);
                 if (p != null)
                 {
                     eff = p;
                     effBrightness = p.Brightness;
-                    autoNote = "全屏联动 (" + (_automation.FullscreenAppName ?? "全屏") + ") -> " + _config.FullscreenPresetName;
+                    string srcApp = _automation.IsGameRunning ? _automation.ActiveGameName : _automation.FullscreenAppName;
+                    autoNote = "游戏/全屏联动 (" + (string.IsNullOrEmpty(srcApp) ? "全屏" : srcApp) + ") -> " + _config.FullscreenPresetName;
                 }
             }
 
@@ -1666,7 +1680,7 @@ namespace P22Display
             // 4. User-configurable 3-layer display priority: music / game / default
             bool musicAvailable = effScreenOn && _mediaMonitor != null &&
                                   _mediaMonitor.ShouldDisplayMusicMode(_config.MusicAutoSwitch, _config.MusicPauseGraceSec, utcNow);
-            bool gameAvailable = effScreenOn && _config.GameBlurBackdrop && _automation.IsFullscreenGame;
+            bool gameAvailable = effScreenOn && _config.GameBlurBackdrop && _automation.IsGameRunning;
 
             if (!gameAvailable)
                 _gameBackdrop.Clear();
@@ -1691,12 +1705,12 @@ namespace P22Display
                     {
                         if (gameAvailable)
                         {
-                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.FullscreenExePath, eff.BackgroundDim);
+                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.ActiveGameExePath, _config.GameBgBrightness);
                             if (bg != null)
                             {
                                 activeGameBg = bg;
                                 if (string.IsNullOrEmpty(autoNote))
-                                    autoNote = "游戏封面模糊背景 (" + (_automation.FullscreenAppName ?? "游戏") + ")";
+                                    autoNote = "游戏进程联动 (" + (_automation.ActiveGameName ?? "游戏") + " · 亮度 " + _config.GameBgBrightness + "%)";
                                 break;
                             }
                         }
@@ -1789,11 +1803,11 @@ namespace P22Display
                 {
                     _lastFsPollMs = monoMs;
                     if (_config.FullscreenAutoSwitch || _config.GameBlurBackdrop)
-                        _automation.PollFullscreen();
+                        _automation.PollFullscreen(_config.GameBlurBackdrop || _config.FullscreenAutoSwitch);
                     else
                     {
                         _automation.IsFullscreenActive = false;
-                        _automation.IsFullscreenGame = false;
+                        _automation.ClearGameState();
                     }
                 }
 

@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace P22Display
 {
@@ -54,9 +55,10 @@ namespace P22Display
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
+        private Bitmap _rawBlurred540;
         private Bitmap _backdrop540;
         private string _cachedExePath = "";
-        private int _cachedDimBucket = -1;
+        private int _cachedBrightness = -1;
         private bool _resolvedForKey;
         private int _revision;
 
@@ -66,46 +68,48 @@ namespace P22Display
 
         public void Clear()
         {
-            if (_backdrop540 != null)
-            {
-                _backdrop540.Dispose();
-                _backdrop540 = null;
-                _revision++;
-            }
+            bool had = (_backdrop540 != null || _rawBlurred540 != null);
+            if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
+            if (_rawBlurred540 != null) { _rawBlurred540.Dispose(); _rawBlurred540 = null; }
+            if (had) _revision++;
             _cachedExePath = "";
-            _cachedDimBucket = -1;
+            _cachedBrightness = -1;
             _resolvedForKey = false;
         }
 
-        public Bitmap GetOrBuildForGame(string gameExePath, float dimAmount)
+        public Bitmap GetOrBuildForGame(string gameExePath, int brightnessPct)
         {
             string key = gameExePath ?? "";
-            int dimBucket = (int)Math.Round(dimAmount * 20f);
-            if (_resolvedForKey &&
-                _cachedExePath.Equals(key, StringComparison.OrdinalIgnoreCase) &&
-                _cachedDimBucket == dimBucket)
-            {
+            int clampedBright = Math.Max(20, Math.Min(100, brightnessPct));
+            bool sameExe = _resolvedForKey && _cachedExePath.Equals(key, StringComparison.OrdinalIgnoreCase);
+
+            if (sameExe && _cachedBrightness == clampedBright)
                 return _backdrop540;
-            }
 
-            if (_backdrop540 != null)
+            if (!sameExe)
             {
-                _backdrop540.Dispose();
-                _backdrop540 = null;
+                if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
+                if (_rawBlurred540 != null) { _rawBlurred540.Dispose(); _rawBlurred540 = null; }
+                _cachedExePath = key;
+                _cachedBrightness = -1;
+                _resolvedForKey = true;
+
+                if (string.IsNullOrEmpty(key)) return null;
+                _rawBlurred540 = BuildRawBlurredBackdrop(key);
             }
-            _cachedExePath = key;
-            _cachedDimBucket = dimBucket;
-            _resolvedForKey = true;
 
-            if (string.IsNullOrEmpty(key)) return null;
+            if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
+            _cachedBrightness = clampedBright;
 
-            float effectiveDim = Math.Max(0.38f, Math.Min(0.80f, dimAmount + 0.06f));
-            _backdrop540 = BuildGameCoverOrIconBackdrop(key, effectiveDim);
-            _revision++;
+            if (_rawBlurred540 != null)
+            {
+                _backdrop540 = ApplyBrightnessVeil(_rawBlurred540, clampedBright);
+                _revision++;
+            }
             return _backdrop540;
         }
 
-        private static Bitmap BuildGameCoverOrIconBackdrop(string exePath, float dimAmount)
+        private static Bitmap BuildRawBlurredBackdrop(string exePath)
         {
             // 1. Official Steam cover art (if launched from steamapps\common\...)
             string steamImg = TryFindSteamArtwork(exePath);
@@ -117,7 +121,7 @@ namespace P22Display
                     using (var ms = new MemoryStream(raw))
                     using (var img = Image.FromStream(ms))
                     {
-                        return BuildBlurredBitmap(img, dimAmount, false);
+                        return BuildBlurredBase(img, false);
                     }
                 }
                 catch { }
@@ -133,7 +137,7 @@ namespace P22Display
                     using (var ms = new MemoryStream(raw))
                     using (var img = Image.FromStream(ms))
                     {
-                        return BuildBlurredBitmap(img, dimAmount, false);
+                        return BuildBlurredBase(img, false);
                     }
                 }
                 catch { }
@@ -143,7 +147,7 @@ namespace P22Display
             using (Bitmap iconBmp = ExtractHighResIconBitmap(exePath))
             {
                 if (iconBmp != null)
-                    return BuildBlurredBitmap(iconBmp, dimAmount, true);
+                    return BuildBlurredBase(iconBmp, true);
             }
 
             return null;
@@ -263,14 +267,20 @@ namespace P22Display
             return new Rectangle(rx, ry, Math.Max(1, rSide), Math.Max(1, rSide));
         }
 
-        public static Bitmap BuildBlurredBitmap(Image src, float dimAmount, bool strongerBlur)
+        public static Bitmap BuildBlurredBitmap(Image src, int brightnessPct, bool strongerBlur)
+        {
+            using (Bitmap raw = BuildBlurredBase(src, strongerBlur))
+                return ApplyBrightnessVeil(raw, brightnessPct);
+        }
+
+        private static Bitmap BuildBlurredBase(Image src, bool strongerBlur)
         {
             int side = Math.Min(src.Width, src.Height);
             int sx = (src.Width - side) / 2;
             int sy = (src.Height - side) / 2;
 
-            // Cover art: medium blur (30px -> 540px) so the game artwork silhouette stays recognizable yet dreamy!
-            // Icon: slightly softer blur (20px -> 540px) so it glows smoothly behind telemetry.
+            // Cover art: medium blur (28px -> 540px) so the game artwork silhouette stays recognizable yet dreamy!
+            // Icon: slightly softer blur (18px -> 540px) so it glows smoothly behind telemetry.
             int stage1 = strongerBlur ? 36 : 56;
             int stage2 = strongerBlur ? 18 : 28;
 
@@ -294,24 +304,43 @@ namespace P22Display
                     g3.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g3.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g3.DrawImage(tiny2, -16, -16, FrameRenderer.Size + 32, FrameRenderer.Size + 32);
-
-                    int dimAlpha = Math.Max(90, Math.Min(215, (int)(dimAmount * 255f)));
-                    using (var veil = new SolidBrush(Color.FromArgb(dimAlpha, 8, 8, 12)))
-                        g3.FillRectangle(veil, 0, 0, FrameRenderer.Size, FrameRenderer.Size);
-
-                    using (var path = new GraphicsPath())
-                    {
-                        path.AddEllipse(-20, -20, FrameRenderer.Size + 40, FrameRenderer.Size + 40);
-                        using (var pgb = new PathGradientBrush(path))
-                        {
-                            pgb.CenterColor = Color.FromArgb(0, 0, 0, 0);
-                            pgb.SurroundColors = new[] { Color.FromArgb(120, 4, 4, 6) };
-                            g3.FillRectangle(pgb, 0, 0, FrameRenderer.Size, FrameRenderer.Size);
-                        }
-                    }
                 }
                 return dst;
             }
+        }
+
+        private static Bitmap ApplyBrightnessVeil(Bitmap rawBlurred, int brightnessPct)
+        {
+            float bright = Math.Max(0.20f, Math.Min(1.00f, brightnessPct / 100f));
+            float dim = 1.0f - bright; // 100% -> 0.00 veil, 75% -> 0.25 veil, 20% -> 0.80 veil
+
+            var dst = new Bitmap(FrameRenderer.Size, FrameRenderer.Size, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(dst))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawImageUnscaled(rawBlurred, 0, 0);
+
+                int dimAlpha = Math.Max(0, Math.Min(215, (int)Math.Round(dim * 235f)));
+                if (dimAlpha > 0)
+                {
+                    using (var veil = new SolidBrush(Color.FromArgb(dimAlpha, 8, 8, 12)))
+                        g.FillRectangle(veil, 0, 0, FrameRenderer.Size, FrameRenderer.Size);
+                }
+
+                // Gentle edge vignette proportional to dimness so bright settings stay vivid
+                int vigAlpha = Math.Max(20, Math.Min(100, (int)Math.Round(22f + dim * 88f)));
+                using (var path = new GraphicsPath())
+                {
+                    path.AddEllipse(-20, -20, FrameRenderer.Size + 40, FrameRenderer.Size + 40);
+                    using (var pgb = new PathGradientBrush(path))
+                    {
+                        pgb.CenterColor = Color.FromArgb(0, 0, 0, 0);
+                        pgb.SurroundColors = new[] { Color.FromArgb(vigAlpha, 4, 4, 6) };
+                        g.FillRectangle(pgb, 0, 0, FrameRenderer.Size, FrameRenderer.Size);
+                    }
+                }
+            }
+            return dst;
         }
 
         private static string TryFindLocalGameArtwork(string exePath)
@@ -361,16 +390,29 @@ namespace P22Display
                 }
                 if (string.IsNullOrEmpty(appId)) return null;
 
+                string steamRegCache = null;
+                try
+                {
+                    using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                    {
+                        string sp = rk != null ? (rk.GetValue("SteamPath") as string) : null;
+                        if (!string.IsNullOrEmpty(sp))
+                            steamRegCache = Path.Combine(sp.Replace('/', '\\'), @"appcache\librarycache");
+                    }
+                }
+                catch { }
+
                 string[] cacheRoots =
                 {
                     Path.Combine(Path.GetDirectoryName(steamAppsDir) ?? "", @"appcache\librarycache"),
+                    steamRegCache ?? "",
                     @"C:\Program Files (x86)\Steam\appcache\librarycache",
                     @"C:\Program Files\Steam\appcache\librarycache"
                 };
 
                 foreach (string cache in cacheRoots)
                 {
-                    if (!Directory.Exists(cache)) continue;
+                    if (string.IsNullOrEmpty(cache) || !Directory.Exists(cache)) continue;
                     string[] candidates =
                     {
                         Path.Combine(cache, appId + "_library_600x900.jpg"),
