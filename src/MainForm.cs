@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace P22Display
 {
@@ -16,6 +17,8 @@ namespace P22Display
     {
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const int WM_DEVICECHANGE = 0x0219;
+        private const int WM_ENDSESSION = 0x0016;
+        private const int TransitionDurationMs = 320;
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
 
@@ -68,6 +71,9 @@ namespace P22Display
         private long _lastFsPollMs = -100000;
         private int _configRev;
         private string _lastFrameKey = "";
+        private string _lastSceneKey = "";
+        private long _transitionStartMs = -10000;
+        private int _shutdownHandled;
         private long _lastUsbPushMs = -100000;
         private long _lastUsbErrLogMs = -100000;
         private long _lastUsbConnectAttemptMs = -100000;
@@ -99,7 +105,7 @@ namespace P22Display
         private MonoToggle _togShowDate, _togShowSeconds, _togShowRing, _togShowBars, _togDynamicTemp, _togSleepMode;
         private MonoDropdown _ddFont;
         private ColorChip _chipTime, _chipDate, _chipCpu, _chipGpu;
-        private MonoToggle _togAutoStart, _togMinToTray;
+        private MonoToggle _togAutoStart, _togMinToTray, _togAntiBurnIn;
 
         // Tab 1: 表盘排版
         private MonoButton[] _dialBtns;
@@ -114,7 +120,7 @@ namespace P22Display
         private ColorChip _chipSpectrum;
 
         // Tab 3: 音乐与联动
-        private MonoToggle _togMusicAuto, _togMusicSpin, _togMusicProgress, _togMusicOnlyAudio;
+        private MonoToggle _togMusicAuto, _togMusicSpin, _togMusicProgress, _togMusicAmbient, _togMusicOnlyAudio;
         private MonoSegmented _segMusicStyle, _segMusicGrace;
         private Label _lblMusicLive, _lblAutoStatus;
         private MonoSegmented _segLockAction;
@@ -177,6 +183,7 @@ namespace P22Display
 
             if (!previewOnly)
             {
+                SystemEvents.SessionEnding += OnSystemSessionEnding;
                 _saveTimer = new System.Windows.Forms.Timer { Interval = 350 };
                 _saveTimer.Tick += (s, e) => FlushConfigSave();
 
@@ -255,6 +262,8 @@ namespace P22Display
             bool forceMusic = demoMusic || _config.DialLayout == 5;
             if (forceMusic)
             {
+                Color demoAccent;
+                CreateDemoCoverBitmaps(out sampleCover, out sampleFull540, out sampleBlur, out demoAccent);
                 sampleMedia = new MediaSnapshot
                 {
                     HasSession = true,
@@ -264,14 +273,15 @@ namespace P22Display
                     Artist = "周杰伦 · 十一月的萧邦",
                     DurationSec = 226,
                     PositionSec = 104,
-                    PositionTimestampUtc = DateTime.UtcNow
+                    PositionTimestampUtc = DateTime.UtcNow,
+                    CoverAccentColor = demoAccent
                 };
-                CreateDemoCoverBitmaps(out sampleCover, out sampleFull540, out sampleBlur);
             }
             else if (demoGameBlur)
             {
                 Bitmap tmpSq, tmpFull, tmpBlur;
-                CreateDemoCoverBitmaps(out tmpSq, out tmpFull, out tmpBlur);
+                Color unusedAccent;
+                CreateDemoCoverBitmaps(out tmpSq, out tmpFull, out tmpBlur, out unusedAccent);
                 if (tmpFull != null)
                 {
                     demoGameBg = GameBackdropProvider.BuildBlurredBitmap(tmpFull, _config.GameBgBrightness, false);
@@ -331,6 +341,8 @@ namespace P22Display
             Bitmap cover = null, full540 = null, blur = null;
             if (layout == 5)
             {
+                Color demoAccent;
+                CreateDemoCoverBitmaps(out cover, out full540, out blur, out demoAccent);
                 sampleMedia = new MediaSnapshot
                 {
                     HasSession = true,
@@ -340,9 +352,9 @@ namespace P22Display
                     Artist = "周杰伦 · 十一月的萧邦",
                     DurationSec = 226,
                     PositionSec = 104,
-                    PositionTimestampUtc = DateTime.UtcNow
+                    PositionTimestampUtc = DateTime.UtcNow,
+                    CoverAccentColor = demoAccent
                 };
-                CreateDemoCoverBitmaps(out cover, out full540, out blur);
             }
 
             using (var r = new FrameRenderer(cfg))
@@ -356,7 +368,7 @@ namespace P22Display
             }
         }
 
-        private static void CreateDemoCoverBitmaps(out Bitmap cover, out Bitmap full540, out Bitmap blur)
+        private static void CreateDemoCoverBitmaps(out Bitmap cover, out Bitmap full540, out Bitmap blur, out Color accent)
         {
             using (var hi = new Bitmap(540, 540))
             {
@@ -391,7 +403,7 @@ namespace P22Display
                 using (var ms = new MemoryStream())
                 {
                     hi.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                    MediaMonitor.BuildCoverBitmaps(ms.ToArray(), out cover, out full540, out blur);
+                    MediaMonitor.BuildCoverBitmaps(ms.ToArray(), out cover, out full540, out blur, out accent);
                 }
             }
         }
@@ -406,7 +418,7 @@ namespace P22Display
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.0.4 — 同屏控制面板";
+            Text = "P22 Display v2.1.0 — 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -704,10 +716,11 @@ namespace P22Display
             // Card 3: System (y=388, h=114)
             var cardSys = new RoundedCard { Location = new Point(0, 388), Size = new Size(rw, 114) };
             page.Controls.Add(cardSys);
-            AddCardTitle(cardSys, "系统与运行");
+            AddCardTitle(cardSys, "系统与运行（关机自动优雅息屏）");
 
-            _togAutoStart = CreateToggle(cardSys, "开机静默自启（无弹窗）", 20, 40, 228, v => SetAutoStart(v));
-            _togMinToTray = CreateToggle(cardSys, "关闭窗口最小化到托盘", 268, 40, 228, v => ApplyChange(c => c.MinimizeToTray = v));
+            _togAutoStart = CreateToggle(cardSys, "开机静默自启", 20, 40, 146, v => SetAutoStart(v));
+            _togMinToTray = CreateToggle(cardSys, "关闭最小化托盘", 176, 40, 156, v => ApplyChange(c => c.MinimizeToTray = v));
+            _togAntiBurnIn = CreateToggle(cardSys, "防残影微偏移", 342, 40, 154, v => ApplyChange(c => c.AntiBurnIn = v));
 
             var btnCfg = new MonoButton { Text = "打开配置", Location = new Point(20, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnCfg.Click += (s, e) => { try { Process.Start("notepad.exe", _configPath); } catch { } };
@@ -965,11 +978,11 @@ namespace P22Display
             cardBg.Controls.Add(_segMediaSpeed);
 
             AddFieldLabel(cardBg, "帧率", 20, 227, 68);
-            _segVideoFps = new MonoSegmented { Location = new Point(92, 224), Size = new Size(404, 28), Items = new[] { "10 FPS 省电", "15 FPS 标准", "18 FPS 推荐", "24 FPS 流畅" }, BackColor = BgCard };
+            _segVideoFps = new MonoSegmented { Location = new Point(92, 224), Size = new Size(404, 28), Items = new[] { "10 FPS 省电", "18 FPS 标准", "24 FPS 推荐", "30 FPS 丝滑" }, BackColor = BgCard };
             _segVideoFps.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
-                int[] fps = { 10, 15, 18, 24 };
+                int[] fps = { 10, 18, 24, 30 };
                 ApplyChange(c => c.VideoFps = fps[_segVideoFps.SelectedIndex]);
             };
             cardBg.Controls.Add(_segVideoFps);
@@ -1032,8 +1045,9 @@ namespace P22Display
 
             _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 34, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
             _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 34, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
-            _togMusicSpin = CreateToggle(cardMusic, "黑胶唱片平滑旋转", 20, 60, 228, v => ApplyChange(c => c.MusicSpinVinyl = v));
-            _togMusicProgress = CreateToggle(cardMusic, "外圈播放进度弧线", 268, 60, 228, v => ApplyChange(c => c.MusicShowProgress = v));
+            _togMusicSpin = CreateToggle(cardMusic, "黑胶平滑旋转", 20, 60, 154, v => ApplyChange(c => c.MusicSpinVinyl = v));
+            _togMusicProgress = CreateToggle(cardMusic, "外圈进度弧线", 180, 60, 154, v => ApplyChange(c => c.MusicShowProgress = v));
+            _togMusicAmbient = CreateToggle(cardMusic, "封面自动取色", 340, 60, 156, v => ApplyChange(c => c.MusicAmbientColor = v));
 
             AddFieldLabel(cardMusic, "风格", 20, 91, 68);
             _segMusicStyle = new MonoSegmented { Location = new Point(92, 88), Size = new Size(404, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
@@ -1105,7 +1119,7 @@ namespace P22Display
             _ddFsPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.FullscreenPresetName = _ddFsPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddFsPreset);
 
-            _togGameBlur = CreateToggle(cardAuto, "监控游戏进程显示模糊封面 / 图标背景（数据不变）", 20, 134, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
+            _togGameBlur = CreateToggle(cardAuto, "零接触监控游戏进程显示模糊封面背景（数据不变）", 20, 134, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
 
             AddFieldLabel(cardAuto, "背景明暗", 20, 164, 68);
             _sldGameBgBright = new MonoSlider { Location = new Point(92, 163), Size = new Size(348, 24), Minimum = 20, Maximum = 100, BackColor = BgCard };
@@ -1396,6 +1410,7 @@ namespace P22Display
                 _togDynamicTemp.Checked = _config.DynamicTempColor;
                 _togSleepMode.Checked = _config.SleepMode != 0;
                 _togMinToTray.Checked = _config.MinimizeToTray;
+                _togAntiBurnIn.Checked = _config.AntiBurnIn;
                 _togAutoStart.Checked = !_previewOnly && IsAutoStartEnabled();
                 _ddFont.SelectedItem = _config.FontFamily;
 
@@ -1442,9 +1457,9 @@ namespace P22Display
                 else if (_config.MediaSpeed <= 1.75f) _segMediaSpeed.SelectedIndex = 2;
                 else _segMediaSpeed.SelectedIndex = 3;
 
-                if (_config.VideoFps <= 12) _segVideoFps.SelectedIndex = 0;
-                else if (_config.VideoFps <= 16) _segVideoFps.SelectedIndex = 1;
-                else if (_config.VideoFps <= 21) _segVideoFps.SelectedIndex = 2;
+                if (_config.VideoFps <= 14) _segVideoFps.SelectedIndex = 0;
+                else if (_config.VideoFps <= 21) _segVideoFps.SelectedIndex = 1;
+                else if (_config.VideoFps <= 27) _segVideoFps.SelectedIndex = 2;
                 else _segVideoFps.SelectedIndex = 3;
 
                 _togSpectrum.Checked = _config.AudioSpectrumEnabled;
@@ -1459,6 +1474,7 @@ namespace P22Display
                 _togMusicOnlyAudio.Checked = _config.MusicOnlyAudioApps;
                 _togMusicSpin.Checked = _config.MusicSpinVinyl;
                 _togMusicProgress.Checked = _config.MusicShowProgress;
+                _togMusicAmbient.Checked = _config.MusicAmbientColor;
                 _segMusicStyle.SelectedIndex = _config.MusicStyle;
 
                 if (_config.MusicPauseGraceSec <= 2) _segMusicGrace.SelectedIndex = 0;
@@ -1717,12 +1733,12 @@ namespace P22Display
                     {
                         if (gameAvailable)
                         {
-                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.ActiveGameExePath, _automation.ActiveGameHwnd, _config.GameBgBrightness);
+                            Bitmap bg = _gameBackdrop.GetOrBuildForGame(_automation.ActiveGameName, _config.GameBgBrightness);
                             if (bg != null)
                             {
                                 activeGameBg = bg;
                                 if (string.IsNullOrEmpty(autoNote))
-                                    autoNote = "游戏进程联动 (" + (_automation.ActiveGameName ?? "游戏") + " · 亮度 " + _config.GameBgBrightness + "%)";
+                                    autoNote = "零接触游戏联动 (" + (_automation.ActiveGameName ?? "游戏") + " · 亮度 " + _config.GameBgBrightness + "%)";
                                 break;
                             }
                         }
@@ -1748,16 +1764,18 @@ namespace P22Display
             return loaded;
         }
 
-        private int EffectiveIntervalMs(AppConfig eff, bool forceMusic, bool musicPlaying)
+        private int EffectiveIntervalMs(AppConfig eff, bool forceMusic, bool musicPlaying, bool inTransition)
         {
+            if (inTransition)
+                return 33; // ~30 FPS silky cross-fade transition
             if (eff.AudioSpectrumEnabled && _audioSpectrum != null && (_audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy))
-                return 55;
+                return 36; // ~28 FPS smooth audio spectrum
             if ((forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying)
-                return 55;
+                return 36; // ~28 FPS smooth vinyl rotation
             if (_renderer.IsVideo)
-                return Math.Max(40, 1000 / Math.Max(10, Math.Min(24, eff.VideoFps)));
+                return Math.Max(32, 1000 / Math.Max(10, Math.Min(30, eff.VideoFps)));
             if (_renderer.IsAnimatedMedia)
-                return Math.Max(40, (int)(85f / Math.Max(0.5f, eff.MediaSpeed)));
+                return Math.Max(34, (int)(75f / Math.Max(0.5f, eff.MediaSpeed)));
             if (forceMusic || eff.DialLayout == 5)
                 return 250;
             return eff.RefreshMs;
@@ -1784,7 +1802,7 @@ namespace P22Display
                 }
 
                 if (_disposing) break;
-                if (waitMs < 35) waitMs = 35;
+                if (waitMs < 28) waitMs = 28;
                 if (waitMs > 1000) waitMs = 1000;
                 try { _wakeEvent.WaitOne(waitMs); } catch { break; }
             }
@@ -1897,9 +1915,26 @@ namespace P22Display
                     }
 
                     connected = _usb.IsConnected;
-                    nextWaitMs = effScreenOn ? EffectiveIntervalMs(eff, forceMusic, musicPlaying) : 500;
-
                     int gameBgRev = activeGameBg != null ? _gameBackdrop.Revision : 0;
+                    int coverRev = (forceMusic || eff.DialLayout == 5) && mediaSnap != null ? mediaSnap.CoverRevision : 0;
+
+                    // Detect major scene switches and trigger a silky 320ms cross-fade transition
+                    string sceneKey = eff.DialLayout + "|" + forceMusic + "|" + eff.MusicStyle + "|" + eff.ActivePreset + "|" +
+                                      gameBgRev + "|" + coverRev + "|" + (eff.BackgroundImage ?? "");
+                    if (effScreenOn && !string.IsNullOrEmpty(_lastSceneKey) && sceneKey != _lastSceneKey && _renderer.HasLastFrame)
+                    {
+                        _renderer.BeginTransitionFromLastFrame();
+                        _transitionStartMs = monoMs;
+                    }
+                    _lastSceneKey = sceneKey;
+
+                    long transElapsed = monoMs - _transitionStartMs;
+                    float transitionProgress = (transElapsed >= 0 && transElapsed < TransitionDurationMs)
+                        ? ((float)transElapsed / TransitionDurationMs)
+                        : 1f;
+                    bool inTransition = effScreenOn && transitionProgress < 0.995f;
+
+                    nextWaitMs = effScreenOn ? EffectiveIntervalMs(eff, forceMusic, musicPlaying, inTransition) : 500;
 
                     // Dirty-frame check for static screens (zero GDI/JPEG overhead + monotonic 1.0s USB keep-alive)
                     int cInt = data.CpuTemp.HasValue ? (int)Math.Round(data.CpuTemp.Value) : -999;
@@ -1907,15 +1942,16 @@ namespace P22Display
                     int cuInt = data.CpuUsage.HasValue ? (int)Math.Round(data.CpuUsage.Value) : -1;
                     int guInt = data.GpuUsage.HasValue ? (int)Math.Round(data.GpuUsage.Value) : -1;
                     int rmInt = data.RamUsage.HasValue ? (int)Math.Round(data.RamUsage.Value) : -1;
+                    int shiftStep = eff.AntiBurnIn ? FrameRenderer.GetPixelShiftStep(now) : 0;
                     string timeKey = eff.ShowSeconds ? now.ToString("HHmmss") : now.ToString("HHmm");
                     string mediaKey = (forceMusic || eff.DialLayout == 5) && mediaSnap != null
                         ? (mediaSnap.Title + "|" + mediaSnap.CoverRevision + "|" + (int)mediaSnap.GetInterpolatedPositionSec(utcNow) + "|" + mediaSnap.IsPlaying)
                         : "";
                     string frameKey = _configRev + "|" + eff.ActivePreset + "|" + eff.DialLayout + "|" + forceMusic + "|" + gameBgRev + "|" +
-                                      timeKey + "|" + now.Day + "|" + cInt + "|" + gInt + "|" + cuInt + "|" + guInt + "|" + rmInt + "|" +
+                                      shiftStep + "|" + (inTransition ? "T" : "S") + "|" + timeKey + "|" + now.Day + "|" + cInt + "|" + gInt + "|" + cuInt + "|" + guInt + "|" + rmInt + "|" +
                                       (effScreenOn ? effBrightness : 0) + "|" + eff.SleepMode + "|" + mediaKey;
 
-                    bool dynamicFrame = effScreenOn && (_renderer.IsAnimatedMedia || spectrumMoving || spinningVinyl);
+                    bool dynamicFrame = effScreenOn && (inTransition || _renderer.IsAnimatedMedia || spectrumMoving || spinningVinyl);
                     bool needHeartbeat = (monoMs - _lastUsbPushMs) >= 1000;
                     bool previewNeedsInit = wantPreview && !_previewHasFrame;
                     bool isStaticUnchanged = !dynamicFrame && connected && !previewNeedsInit && frameKey == _lastFrameKey;
@@ -1942,12 +1978,12 @@ namespace P22Display
                         {
                             _mediaMonitor.WithCoverArt((cov, full540, blur) =>
                             {
-                                canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, cov, full540, blur, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, null);
+                                canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, cov, full540, blur, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, null, false, transitionProgress);
                             });
                         }
                         else
                         {
-                            canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, null, null, null, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, activeGameBg);
+                            canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, null, null, null, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, activeGameBg, true, transitionProgress);
                         }
 
                         if (wantPreview && canvas != null)
@@ -1957,7 +1993,7 @@ namespace P22Display
                         {
                             canvas.RotateFlip(RotateFlipType.Rotate180FlipNone);
                             int jpgLen;
-                            byte[] jpgBuf = _renderer.EncodeJpegToBuffer(canvas, out jpgLen);
+                            byte[] jpgBuf = _renderer.EncodeJpegToBuffer(canvas, out jpgLen, dynamicFrame);
                             sendOk = _usb.SendFrame(jpgBuf, jpgLen, effScreenOn ? effBrightness : 0, eff.SleepMode);
                             if (sendOk)
                             {
@@ -2121,6 +2157,10 @@ namespace P22Display
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero)
+            {
+                PerformGracefulShutdownBlackout();
+            }
             if (m.Msg == WM_DEVICECHANGE)
             {
                 Interlocked.Exchange(ref _lastUsbConnectAttemptMs, -100000);
@@ -2148,6 +2188,43 @@ namespace P22Display
             Activate();
             BringToFront();
             TriggerFramePush();
+        }
+
+        private void OnSystemSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            PerformGracefulShutdownBlackout();
+        }
+
+        private void PerformGracefulShutdownBlackout()
+        {
+            if (_previewOnly) return;
+            if (Interlocked.CompareExchange(ref _shutdownHandled, 1, 0) != 0) return;
+
+            try
+            {
+                _forceExit = true;
+                _disposing = true;
+                try { _wakeEvent.Set(); } catch { }
+                if (_workerThread != null && _workerThread.IsAlive)
+                {
+                    try { _workerThread.Join(400); } catch { }
+                }
+                FlushConfigSave();
+
+                lock (_lock)
+                {
+                    if (_usb != null && _usb.IsConnected && _renderer != null)
+                    {
+                        int jpgLen;
+                        byte[] blackBuf = _renderer.EncodeBlackJpegToBuffer(out jpgLen);
+                        _usb.SendFrame(blackBuf, jpgLen, 0, 0);
+                        Thread.Sleep(40);
+                        _usb.Disconnect();
+                    }
+                }
+                WriteDiagLog("System shutdown: sent graceful blackout frame and released WinUSB");
+            }
+            catch { }
         }
 
         private void ExitApplication()
@@ -2361,6 +2438,10 @@ namespace P22Display
         {
             if (disposing)
             {
+                if (!_previewOnly)
+                {
+                    try { SystemEvents.SessionEnding -= OnSystemSessionEnding; } catch { }
+                }
                 FlushConfigSave();
                 _disposing = true;
                 try { _wakeEvent.Set(); } catch { }

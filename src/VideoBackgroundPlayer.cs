@@ -95,8 +95,13 @@ namespace P22Display
         private int _height;
         private int _cropW;
         private int _cropH;
+        private int _outW;
+        private int _outH;
+        private int[] _mapX;
+        private int[] _mapY;
         private int _stride;
         private bool _isNv12;
+        private const int MaxShortSide = 600;
         private byte[] _rawBuf;
         private byte[] _rgbBuf;
         private Bitmap _frameBmp;
@@ -366,15 +371,46 @@ namespace P22Display
 
         private void EnsureFrameBitmap()
         {
-            if (_frameBmp != null && _frameBmp.Width == _cropW && _frameBmp.Height == _cropH) return;
+            int targetW = _cropW;
+            int targetH = _cropH;
+            int minSide = Math.Min(_cropW, _cropH);
+            if (minSide > MaxShortSide)
+            {
+                double scale = (double)MaxShortSide / minSide;
+                targetW = Math.Max(2, (int)Math.Round(_cropW * scale));
+                targetH = Math.Max(2, (int)Math.Round(_cropH * scale));
+            }
+
+            if (_frameBmp != null && _frameBmp.Width == targetW && _frameBmp.Height == targetH &&
+                _outW == targetW && _outH == targetH && _mapX != null && _mapY != null)
+                return;
+
             if (_frameBmp != null) _frameBmp.Dispose();
-            _frameBmp = new Bitmap(_cropW, _cropH, PixelFormat.Format24bppRgb);
+            _outW = targetW;
+            _outH = targetH;
+            _frameBmp = new Bitmap(_outW, _outH, PixelFormat.Format24bppRgb);
+
+            _mapX = new int[_outW];
+            _mapY = new int[_outH];
+            for (int x = 0; x < _outW; x++)
+            {
+                int sx = (int)((long)x * _cropW / _outW);
+                if (sx >= _cropW) sx = _cropW - 1;
+                _mapX[x] = sx;
+            }
+            for (int y = 0; y < _outH; y++)
+            {
+                int sy = (int)((long)y * _cropH / _outH);
+                if (sy >= _cropH) sy = _cropH - 1;
+                _mapY[y] = sy;
+            }
         }
 
         private void ConvertNv12ToBitmap(int dataLen)
         {
-            int w = _cropW;
-            int h = _cropH;
+            int srcH = _cropH;
+            int w = _outW;
+            int h = _outH;
             int pitch = _stride;
             int planeH = _height;
 
@@ -385,15 +421,18 @@ namespace P22Display
                 pitch = alignedW;
                 planeH = alignedH;
             }
-            else if (pitch > 0 && dataLen >= pitch * h * 3 / 2)
+            else if (pitch > 0 && dataLen >= pitch * srcH * 3 / 2)
             {
                 int inferredH = (dataLen * 2) / (pitch * 3);
-                if (inferredH >= h && inferredH <= h + 32)
+                if (inferredH >= srcH && inferredH <= srcH + 32)
                     planeH = inferredH;
             }
 
+            if (pitch < _cropW || srcH <= 0 || _cropW <= 0) return;
             int uvStart = pitch * planeH;
-            if (uvStart + pitch * (h / 2) > dataLen) return;
+            int maxUvRow = (srcH - 1) >> 1;
+            int maxUvCol = ((_cropW - 1) & ~1) + 2;
+            if (uvStart + maxUvRow * pitch + maxUvCol > dataLen) return;
 
             BitmapData bd = _frameBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
             try
@@ -405,18 +444,22 @@ namespace P22Display
 
                 byte[] src = _rawBuf;
                 byte[] dst = _rgbBuf;
+                int[] mx = _mapX;
+                int[] my = _mapY;
 
                 for (int y = 0; y < h; y++)
                 {
-                    int yRow = y * pitch;
-                    int uvRow = uvStart + (y >> 1) * pitch;
+                    int sy = my[y];
+                    int yRow = sy * pitch;
+                    int uvRow = uvStart + (sy >> 1) * pitch;
                     int dstRow = y * dstStride;
 
                     for (int x = 0; x < w; x++)
                     {
-                        int Y = src[yRow + x] - 16;
+                        int sx = mx[x];
+                        int Y = src[yRow + sx] - 16;
                         if (Y < 0) Y = 0;
-                        int uvIdx = uvRow + (x & ~1);
+                        int uvIdx = uvRow + (sx & ~1);
                         int U = src[uvIdx] - 128;
                         int V = src[uvIdx + 1] - 128;
 
@@ -442,9 +485,10 @@ namespace P22Display
 
         private void ConvertRgb32ToBitmap(int dataLen)
         {
-            int w = _cropW, h = _cropH;
-            int srcStride = _stride >= w * 4 ? _stride : w * 4;
-            if (srcStride * h > dataLen) return;
+            int srcW = _cropW, srcH = _cropH;
+            int w = _outW, h = _outH;
+            int srcStride = _stride >= srcW * 4 ? _stride : srcW * 4;
+            if (srcStride * srcH > dataLen) return;
 
             BitmapData bd = _frameBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
             try
@@ -454,20 +498,25 @@ namespace P22Display
                 if (_rgbBuf == null || _rgbBuf.Length < dstBytes)
                     _rgbBuf = new byte[dstBytes];
 
+                byte[] src = _rawBuf;
+                byte[] dst = _rgbBuf;
+                int[] mx = _mapX;
+                int[] my = _mapY;
+
                 for (int y = 0; y < h; y++)
                 {
-                    int sRow = y * srcStride;
+                    int sRow = my[y] * srcStride;
                     int dRow = y * dstStride;
                     for (int x = 0; x < w; x++)
                     {
-                        int s = sRow + x * 4;
+                        int s = sRow + mx[x] * 4;
                         int d = dRow + x * 3;
-                        _rgbBuf[d] = _rawBuf[s];
-                        _rgbBuf[d + 1] = _rawBuf[s + 1];
-                        _rgbBuf[d + 2] = _rawBuf[s + 2];
+                        dst[d] = src[s];
+                        dst[d + 1] = src[s + 1];
+                        dst[d + 2] = src[s + 2];
                     }
                 }
-                Marshal.Copy(_rgbBuf, 0, bd.Scan0, dstBytes);
+                Marshal.Copy(dst, 0, bd.Scan0, dstBytes);
             }
             finally
             {
@@ -489,7 +538,9 @@ namespace P22Display
             }
             _rawBuf = null;
             _rgbBuf = null;
-            _width = _height = _cropW = _cropH = _stride = 0;
+            _mapX = null;
+            _mapY = null;
+            _width = _height = _cropW = _cropH = _outW = _outH = _stride = 0;
             _frameAccum = 0;
             _clock.Reset();
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -10,9 +11,10 @@ using Microsoft.Win32;
 namespace P22Display
 {
     /// <summary>
-    /// Generates a static, dreamy blurred 540x540 backdrop from the active fullscreen game's
-    /// official cover artwork (Steam library cache) or 256x256 HD executable icon (SHIL_JUMBO).
-    /// Computed ONCE per game launch (zero ongoing CPU during gameplay) and disposed immediately on exit.
+    /// Zero-Touch Game Backdrop Provider:
+    /// Resolves game cover art or 256x256 HD executable icon purely from passive disk/registry metadata
+    /// (Steam libraryfolders.vdf + appmanifest_*.acf + librarycache, Windows Shell MuiCache, Uninstall registry).
+    /// NEVER calls OpenProcess, NEVER sends WM_GETICON / SendMessage to any game window — 100% anti-cheat safe.
     /// </summary>
     sealed class GameBackdropProvider : IDisposable
     {
@@ -55,20 +57,22 @@ namespace P22Display
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+        private sealed class SteamGameEntry
+        {
+            public string AppId;
+            public string SteamRoot;
+            public string ExePath;
+        }
 
-        [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW", SetLastError = true)]
-        private static extern IntPtr GetClassLongPtrW(IntPtr hWnd, int nIndex);
-
-        private const uint WM_GETICON = 0x007F;
-        private const uint SMTO_ABORTIFHUNG = 0x0002;
-        private const int GCLP_HICON = -14;
-        private const int GCLP_HICONSM = -34;
+        // Shared passive Steam game index (built once per session from local VDF/ACF files — zero process contact)
+        private static readonly object SteamIndexLock = new object();
+        private static bool _steamIndexBuilt;
+        private static Dictionary<string, SteamGameEntry> _steamExeMap;
+        private static string _steamInstallRoot = "";
 
         private Bitmap _rawBlurred540;
         private Bitmap _backdrop540;
-        private string _cachedExePath = "";
+        private string _cachedProcName = "";
         private int _cachedBrightness = -1;
         private bool _resolvedForKey;
         private int _revision;
@@ -77,24 +81,29 @@ namespace P22Display
         public bool HasBackdrop { get { return _backdrop540 != null; } }
         public Bitmap CurrentBackdrop { get { return _backdrop540; } }
 
+        public static bool IsIndexedSteamGame(string procName)
+        {
+            if (string.IsNullOrEmpty(procName)) return false;
+            EnsureSteamIndex();
+            return _steamExeMap != null && _steamExeMap.ContainsKey(procName);
+        }
+
         public void Clear()
         {
             bool had = (_backdrop540 != null || _rawBlurred540 != null);
             if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
             if (_rawBlurred540 != null) { _rawBlurred540.Dispose(); _rawBlurred540 = null; }
             if (had) _revision++;
-            _cachedExePath = "";
+            _cachedProcName = "";
             _cachedBrightness = -1;
             _resolvedForKey = false;
         }
 
-        public Bitmap GetOrBuildForGame(string gameExePath, IntPtr gameHwnd, int brightnessPct)
+        public Bitmap GetOrBuildForGame(string procName, int brightnessPct)
         {
-            string key = !string.IsNullOrEmpty(gameExePath)
-                ? gameExePath
-                : (gameHwnd != IntPtr.Zero ? ("hwnd:" + gameHwnd.ToInt64()) : "");
+            string key = (procName ?? "").Trim();
             int clampedBright = Math.Max(20, Math.Min(100, brightnessPct));
-            bool sameKey = _resolvedForKey && _cachedExePath.Equals(key, StringComparison.OrdinalIgnoreCase);
+            bool sameKey = _resolvedForKey && _cachedProcName.Equals(key, StringComparison.OrdinalIgnoreCase);
 
             if (sameKey && _cachedBrightness == clampedBright)
                 return _backdrop540;
@@ -103,12 +112,12 @@ namespace P22Display
             {
                 if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
                 if (_rawBlurred540 != null) { _rawBlurred540.Dispose(); _rawBlurred540 = null; }
-                _cachedExePath = key;
+                _cachedProcName = key;
                 _cachedBrightness = -1;
                 _resolvedForKey = true;
 
                 if (string.IsNullOrEmpty(key)) return null;
-                _rawBlurred540 = BuildRawBlurredBackdrop(gameExePath, gameHwnd);
+                _rawBlurred540 = BuildRawBlurredBackdropByProcName(key);
             }
 
             if (_backdrop540 != null) { _backdrop540.Dispose(); _backdrop540 = null; }
@@ -122,43 +131,38 @@ namespace P22Display
             return _backdrop540;
         }
 
-        private static Bitmap BuildRawBlurredBackdrop(string exePath, IntPtr hwnd)
+        private static Bitmap BuildRawBlurredBackdropByProcName(string procName)
         {
-            if (!string.IsNullOrEmpty(exePath))
+            EnsureSteamIndex();
+
+            // 1. Official Steam cover art (from passive libraryfolders.vdf + appmanifest_*.acf index)
+            SteamGameEntry steamEntry = null;
+            if (_steamExeMap != null && _steamExeMap.TryGetValue(procName, out steamEntry) && steamEntry != null)
             {
-                // 1. Official Steam cover art (if launched from steamapps\common\...)
-                string steamImg = TryFindSteamArtwork(exePath);
+                string steamImg = FindSteamCacheArt(steamEntry.AppId, steamEntry.SteamRoot);
                 if (!string.IsNullOrEmpty(steamImg))
                 {
-                    try
-                    {
-                        byte[] raw = File.ReadAllBytes(steamImg);
-                        using (var ms = new MemoryStream(raw))
-                        using (var img = Image.FromStream(ms))
-                        {
-                            return BuildBlurredBase(img, false);
-                        }
-                    }
-                    catch { }
+                    Bitmap cover = LoadAndBlurImageFile(steamImg, false);
+                    if (cover != null) return cover;
                 }
+            }
 
-                // 2. Local cover/splash artwork inside game directory (if present)
+            // 2. Resolve static .exe path purely from passive Steam index / Windows MuiCache / Uninstall Registry
+            string exePath = steamEntry != null ? steamEntry.ExePath : null;
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+                exePath = TryFindExePathPassively(procName);
+
+            if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+            {
+                // 2a. Local cover/splash artwork inside game directory
                 string localArt = TryFindLocalGameArtwork(exePath);
                 if (!string.IsNullOrEmpty(localArt))
                 {
-                    try
-                    {
-                        byte[] raw = File.ReadAllBytes(localArt);
-                        using (var ms = new MemoryStream(raw))
-                        using (var img = Image.FromStream(ms))
-                        {
-                            return BuildBlurredBase(img, false);
-                        }
-                    }
-                    catch { }
+                    Bitmap art = LoadAndBlurImageFile(localArt, false);
+                    if (art != null) return art;
                 }
 
-                // 3. 256x256 HD Jumbo executable icon (works for ALL games: LoL, Valorant, Genshin, WeGame, Epic, standalone)
+                // 2b. 256x256 HD Jumbo executable icon from the static .exe file on disk
                 using (Bitmap iconBmp = ExtractHighResIconBitmap(exePath))
                 {
                     if (iconBmp != null)
@@ -166,51 +170,283 @@ namespace P22Display
                 }
             }
 
-            // 4. Fallback for kernel anti-cheat protected processes where OpenProcess/exePath is blocked:
-            // read window icon directly via SendMessageTimeout(WM_GETICON) / GetClassLongPtrW
-            if (hwnd != IntPtr.Zero)
+            return null;
+        }
+
+        private static Bitmap LoadAndBlurImageFile(string path, bool strongerBlur)
+        {
+            try
             {
-                using (Bitmap hwndIcon = ExtractWindowIconBitmap(hwnd))
+                byte[] raw = File.ReadAllBytes(path);
+                using (var ms = new MemoryStream(raw))
+                using (var img = Image.FromStream(ms))
+                    return BuildBlurredBase(img, strongerBlur);
+            }
+            catch { return null; }
+        }
+
+        private static void EnsureSteamIndex()
+        {
+            if (_steamIndexBuilt) return;
+            lock (SteamIndexLock)
+            {
+                if (_steamIndexBuilt) return;
+                _steamIndexBuilt = true;
+                var map = new Dictionary<string, SteamGameEntry>(StringComparer.OrdinalIgnoreCase);
+
+                try
                 {
-                    if (hwndIcon != null)
-                        return BuildBlurredBase(hwndIcon, true);
+                    string steamRoot = "";
+                    try
+                    {
+                        using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                        {
+                            string sp = rk != null ? (rk.GetValue("SteamPath") as string) : null;
+                            if (!string.IsNullOrEmpty(sp)) steamRoot = sp.Replace('/', '\\').TrimEnd('\\');
+                        }
+                    }
+                    catch { }
+                    if (string.IsNullOrEmpty(steamRoot))
+                    {
+                        if (Directory.Exists(@"C:\Program Files (x86)\Steam")) steamRoot = @"C:\Program Files (x86)\Steam";
+                        else if (Directory.Exists(@"C:\Program Files\Steam")) steamRoot = @"C:\Program Files\Steam";
+                    }
+                    _steamInstallRoot = steamRoot;
+                    if (string.IsNullOrEmpty(steamRoot) || !Directory.Exists(steamRoot))
+                    {
+                        _steamExeMap = map;
+                        return;
+                    }
+
+                    // Collect all Steam library roots from steamapps\libraryfolders.vdf
+                    var libRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { steamRoot };
+                    string vdfPath = Path.Combine(steamRoot, @"steamapps\libraryfolders.vdf");
+                    if (File.Exists(vdfPath))
+                    {
+                        string vdf = File.ReadAllText(vdfPath);
+                        foreach (Match m in Regex.Matches(vdf, "\"path\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase))
+                        {
+                            string p = m.Groups[1].Value.Replace(@"\\", @"\").TrimEnd('\\');
+                            if (Directory.Exists(p)) libRoots.Add(p);
+                        }
+                    }
+
+                    foreach (string libRoot in libRoots)
+                    {
+                        string steamApps = Path.Combine(libRoot, "steamapps");
+                        if (!Directory.Exists(steamApps)) continue;
+                        string commonDir = Path.Combine(steamApps, "common");
+                        if (!Directory.Exists(commonDir)) continue;
+
+                        foreach (string acf in Directory.GetFiles(steamApps, "appmanifest_*.acf"))
+                        {
+                            try
+                            {
+                                string txt = File.ReadAllText(acf);
+                                var mId = Regex.Match(txt, "\"appid\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
+                                var mDir = Regex.Match(txt, "\"installdir\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase);
+                                if (!mId.Success || !mDir.Success) continue;
+
+                                string appId = mId.Groups[1].Value;
+                                string gameDir = Path.Combine(commonDir, mDir.Groups[1].Value);
+                                if (!Directory.Exists(gameDir)) continue;
+
+                                IndexExesShallow(gameDir, 0, 3, appId, libRoot, map);
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+
+                _steamExeMap = map;
+            }
+        }
+
+        private static void IndexExesShallow(string dir, int depth, int maxDepth, string appId, string libRoot, Dictionary<string, SteamGameEntry> map)
+        {
+            if (depth > maxDepth) return;
+            try
+            {
+                foreach (string exe in Directory.GetFiles(dir, "*.exe"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(exe);
+                    if (string.IsNullOrEmpty(name)) continue;
+                    string low = name.ToLowerInvariant();
+                    if (low.Contains("unins") || low.Contains("setup") || low.Contains("redist") ||
+                        low.Contains("crash") || low.Contains("vcredist") || low.Contains("dxsetup") ||
+                        low.Contains("webhelper") || low.Contains("cefsubprocess") || low.Contains("anticheat") ||
+                        low.Contains("battleye") || low.Contains("launcher") || low.Contains("updater") ||
+                        low.Contains("prereq") || low.Contains("bugreport") || low.Contains("dedicated") ||
+                        low.Contains("qtwebengine") || low.Contains("physx") || low.Contains("openal") ||
+                        low == "node" || low == "python" || low == "pythonw" || low == "java" || low == "javaw" ||
+                        low == "dotnet" || low == "ffmpeg" || low == "ffprobe" || low == "7z" || low == "7za" ||
+                        low == "adb" || low == "git" || low == "bash" || low == "curl" || low == "wget" ||
+                        low == "oalinst" || low == "server" || low == "editor" || low == "steamcmd" ||
+                        low == "wallpaper32" || low == "wallpaper64" || low == "ui32" ||
+                        low == "losslessscaling" || low == "soundpad" || low == "crosshairx" || low == "3dmark")
+                        continue;
+
+                    if (!map.ContainsKey(name))
+                    {
+                        map[name] = new SteamGameEntry { AppId = appId, SteamRoot = libRoot, ExePath = exe };
+                    }
+                }
+
+                if (depth < maxDepth)
+                {
+                    foreach (string sub in Directory.GetDirectories(dir))
+                    {
+                        string subName = Path.GetFileName(sub).ToLowerInvariant();
+                        if (subName == "_commonredist" || subName == "redist" || subName == "directx" ||
+                            subName == "vcredist" || subName == "easyanticheat" || subName == "battleye" ||
+                            subName == "crashreportclient" || subName == "locales" || subName == "logs")
+                            continue;
+                        IndexExesShallow(sub, depth + 1, maxDepth, appId, libRoot, map);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static string FindSteamCacheArt(string appId, string libRoot)
+        {
+            if (string.IsNullOrEmpty(appId)) return null;
+            string[] cacheRoots =
+            {
+                !string.IsNullOrEmpty(_steamInstallRoot) ? Path.Combine(_steamInstallRoot, @"appcache\librarycache") : "",
+                !string.IsNullOrEmpty(libRoot) ? Path.Combine(libRoot, @"appcache\librarycache") : "",
+                @"C:\Program Files (x86)\Steam\appcache\librarycache",
+                @"C:\Program Files\Steam\appcache\librarycache"
+            };
+
+            foreach (string cache in cacheRoots)
+            {
+                if (string.IsNullOrEmpty(cache) || !Directory.Exists(cache)) continue;
+                string[] candidates =
+                {
+                    Path.Combine(cache, appId + "_library_600x900.jpg"),
+                    Path.Combine(cache, appId + "_library_hero.jpg"),
+                    Path.Combine(cache, appId + "_header.jpg"),
+                    Path.Combine(cache, appId, "library_600x900.jpg"),
+                    Path.Combine(cache, appId, "library_hero.jpg"),
+                    Path.Combine(cache, appId, "header.jpg")
+                };
+                foreach (string c in candidates)
+                    if (File.Exists(c)) return c;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Passively resolves an executable's full disk path using Windows Shell MuiCache and Uninstall registry entries
+        /// without ever opening a handle to the running game process.
+        /// </summary>
+        private static string TryFindExePathPassively(string procName)
+        {
+            if (string.IsNullOrEmpty(procName)) return null;
+            string suffix = "\\" + procName + ".exe";
+
+            // 1. Windows Shell MuiCache (records every .exe path run by the user)
+            try
+            {
+                using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"))
+                {
+                    if (rk != null)
+                    {
+                        foreach (string valName in rk.GetValueNames())
+                        {
+                            int exeIdx = valName.IndexOf(suffix, StringComparison.OrdinalIgnoreCase);
+                            if (exeIdx > 0)
+                            {
+                                string candidate = valName.Substring(0, exeIdx + suffix.Length);
+                                if (File.Exists(candidate)) return candidate;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Windows App Compatibility Store (Persisted exe paths without touching live processes)
+            try
+            {
+                using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store"))
+                {
+                    if (rk != null)
+                    {
+                        foreach (string valName in rk.GetValueNames())
+                        {
+                            if (valName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && File.Exists(valName))
+                                return valName;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            // 3. Uninstall DisplayIcon / InstallLocation registry entries (covers Riot, Hoyoverse, Blizzard, WeGame, Epic, etc.)
+            string[] uninstallRoots =
+            {
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            };
+            foreach (RegistryKey hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+            {
+                foreach (string subPath in uninstallRoots)
+                {
+                    try
+                    {
+                        using (var root = hive.OpenSubKey(subPath))
+                        {
+                            if (root == null) continue;
+                            foreach (string sub in root.GetSubKeyNames())
+                            {
+                                try
+                                {
+                                    using (var k = root.OpenSubKey(sub))
+                                    {
+                                        if (k == null) continue;
+                                        string dispIcon = k.GetValue("DisplayIcon") as string;
+                                        if (!string.IsNullOrEmpty(dispIcon))
+                                        {
+                                            string cleaned = CleanIconPath(dispIcon);
+                                            if (cleaned.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && File.Exists(cleaned))
+                                                return cleaned;
+                                        }
+                                        string loc = k.GetValue("InstallLocation") as string;
+                                        if (!string.IsNullOrEmpty(loc))
+                                        {
+                                            string direct = Path.Combine(loc.Trim('"'), procName + ".exe");
+                                            if (File.Exists(direct)) return direct;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    catch { }
                 }
             }
 
             return null;
         }
 
-        private static Bitmap ExtractWindowIconBitmap(IntPtr hwnd)
+        private static string CleanIconPath(string raw)
         {
-            try
-            {
-                IntPtr hIcon = IntPtr.Zero;
-                IntPtr res;
-                if (SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res) != IntPtr.Zero && res != IntPtr.Zero)
-                    hIcon = res;
-                if (hIcon == IntPtr.Zero)
-                    hIcon = GetClassLongPtrW(hwnd, GCLP_HICON);
-                if (hIcon == IntPtr.Zero && SendMessageTimeoutW(hwnd, WM_GETICON, new IntPtr(2), IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res) != IntPtr.Zero && res != IntPtr.Zero)
-                    hIcon = res;
-                if (hIcon == IntPtr.Zero)
-                    hIcon = GetClassLongPtrW(hwnd, GCLP_HICONSM);
-
-                if (hIcon != IntPtr.Zero)
-                {
-                    // Icon.FromHandle does NOT take ownership of hIcon (safe for window-owned icon handles)
-                    using (Icon ico = Icon.FromHandle(hIcon))
-                        return RenderIconOnRichDarkCanvas(ico, 128);
-                }
-            }
-            catch { }
-            return null;
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Trim();
+            int comma = s.LastIndexOf(',');
+            if (comma > 0) s = s.Substring(0, comma);
+            return s.Trim().Trim('"');
         }
 
         private static Bitmap ExtractHighResIconBitmap(string exePath)
         {
             if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return null;
 
-            // Try Windows Shell 256x256 Jumbo icon first
+            // Try Windows Shell 256x256 Jumbo icon from the static .exe file on disk
             try
             {
                 var shfi = new SHFILEINFO();
@@ -246,7 +482,6 @@ namespace P22Display
             }
             catch { }
 
-            // Fallback to standard associated icon
             try
             {
                 using (Icon ico = Icon.ExtractAssociatedIcon(exePath))
@@ -264,7 +499,6 @@ namespace P22Display
         {
             using (Bitmap raw = ico.ToBitmap())
             {
-                // Trim transparent padding around icon so its colors fill the whole circular frame richly!
                 Rectangle crop = FindNonTransparentBounds(raw);
                 var dst = new Bitmap(size, size, PixelFormat.Format24bppRgb);
                 using (var g = Graphics.FromImage(dst))
@@ -272,7 +506,6 @@ namespace P22Display
                     g.Clear(Color.FromArgb(14, 14, 18));
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    // Draw slightly zoomed so icon fills edge-to-edge when blurred
                     int pad = -(int)(size * 0.08f);
                     g.DrawImage(raw, new Rectangle(pad, pad, size - pad * 2, size - pad * 2), crop, GraphicsUnit.Pixel);
                 }
@@ -332,8 +565,6 @@ namespace P22Display
             int sx = (src.Width - side) / 2;
             int sy = (src.Height - side) / 2;
 
-            // Cover art: medium blur (28px -> 540px) so the game artwork silhouette stays recognizable yet dreamy!
-            // Icon: slightly softer blur (18px -> 540px) so it glows smoothly behind telemetry.
             int stage1 = strongerBlur ? 36 : 56;
             int stage2 = strongerBlur ? 18 : 28;
 
@@ -365,7 +596,7 @@ namespace P22Display
         private static Bitmap ApplyBrightnessVeil(Bitmap rawBlurred, int brightnessPct)
         {
             float bright = Math.Max(0.20f, Math.Min(1.00f, brightnessPct / 100f));
-            float dim = 1.0f - bright; // 100% -> 0.00 veil, 75% -> 0.25 veil, 20% -> 0.80 veil
+            float dim = 1.0f - bright;
 
             var dst = new Bitmap(FrameRenderer.Size, FrameRenderer.Size, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(dst))
@@ -380,7 +611,6 @@ namespace P22Display
                         g.FillRectangle(veil, 0, 0, FrameRenderer.Size, FrameRenderer.Size);
                 }
 
-                // Gentle edge vignette proportional to dimness so bright settings stay vivid
                 int vigAlpha = Math.Max(20, Math.Min(100, (int)Math.Round(22f + dim * 88f)));
                 using (var path = new GraphicsPath())
                 {
@@ -411,72 +641,6 @@ namespace P22Display
                         if (File.Exists(p)) return p;
                     }
                     dir = Path.GetDirectoryName(dir);
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        private static string TryFindSteamArtwork(string exePath)
-        {
-            if (string.IsNullOrEmpty(exePath)) return null;
-            try
-            {
-                int idx = exePath.IndexOf(@"\steamapps\common\", StringComparison.OrdinalIgnoreCase);
-                if (idx < 0) return null;
-
-                string steamAppsDir = exePath.Substring(0, idx + @"\steamapps".Length);
-                string rest = exePath.Substring(idx + @"\steamapps\common\".Length);
-                int slash = rest.IndexOf('\\');
-                string gameFolder = slash > 0 ? rest.Substring(0, slash) : rest;
-                if (string.IsNullOrEmpty(gameFolder)) return null;
-
-                string appId = null;
-                foreach (string acf in Directory.GetFiles(steamAppsDir, "appmanifest_*.acf"))
-                {
-                    string txt = File.ReadAllText(acf);
-                    if (txt.IndexOf("\"" + gameFolder + "\"", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        var m = Regex.Match(txt, "\"appid\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase);
-                        if (m.Success) { appId = m.Groups[1].Value; break; }
-                    }
-                }
-                if (string.IsNullOrEmpty(appId)) return null;
-
-                string steamRegCache = null;
-                try
-                {
-                    using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
-                    {
-                        string sp = rk != null ? (rk.GetValue("SteamPath") as string) : null;
-                        if (!string.IsNullOrEmpty(sp))
-                            steamRegCache = Path.Combine(sp.Replace('/', '\\'), @"appcache\librarycache");
-                    }
-                }
-                catch { }
-
-                string[] cacheRoots =
-                {
-                    Path.Combine(Path.GetDirectoryName(steamAppsDir) ?? "", @"appcache\librarycache"),
-                    steamRegCache ?? "",
-                    @"C:\Program Files (x86)\Steam\appcache\librarycache",
-                    @"C:\Program Files\Steam\appcache\librarycache"
-                };
-
-                foreach (string cache in cacheRoots)
-                {
-                    if (string.IsNullOrEmpty(cache) || !Directory.Exists(cache)) continue;
-                    string[] candidates =
-                    {
-                        Path.Combine(cache, appId + "_library_600x900.jpg"),
-                        Path.Combine(cache, appId + "_library_hero.jpg"),
-                        Path.Combine(cache, appId + "_header.jpg"),
-                        Path.Combine(cache, appId, "library_600x900.jpg"),
-                        Path.Combine(cache, appId, "library_hero.jpg"),
-                        Path.Combine(cache, appId, "header.jpg")
-                    };
-                    foreach (string c in candidates)
-                        if (File.Exists(c)) return c;
                 }
             }
             catch { }

@@ -25,6 +25,9 @@ namespace P22Display
         private readonly ImageCodecInfo _jpegCodec;
 
         private Bitmap _canvas;
+        private Bitmap _lastUnrotated;
+        private Bitmap _transitionFrom;
+        private Bitmap _transitionBlend;
         private Bitmap _staticBase;
         private Bitmap _vinylDiscCache;
         private string _staticBaseKey = "";
@@ -32,6 +35,12 @@ namespace P22Display
         private EncoderParameters _jpegParams;
         private EncoderParameter _jpegQualityParam;
         private int _cachedQuality = -1;
+
+        private static readonly Point[] BurnInOrbit =
+        {
+            new Point(0, 0), new Point(2, 0), new Point(2, 2), new Point(0, 2),
+            new Point(-2, 2), new Point(-2, 0), new Point(-2, -2), new Point(0, -2)
+        };
 
         private string _cachedFontKey = "";
         private Font _dateFont, _timeFont, _lblFont, _valFont, _unitFont;
@@ -196,6 +205,22 @@ namespace P22Display
             return delays;
         }
 
+        public bool HasLastFrame { get { return _lastUnrotated != null; } }
+
+        public void BeginTransitionFromLastFrame()
+        {
+            if (_lastUnrotated == null) return;
+            if (_transitionFrom == null)
+                _transitionFrom = new Bitmap(Size, Size, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(_transitionFrom))
+                g.DrawImageUnscaled(_lastUnrotated, 0, 0);
+        }
+
+        public static int GetPixelShiftStep(DateTime now)
+        {
+            return (int)((now.Ticks / (TimeSpan.TicksPerMinute * 3)) % BurnInOrbit.Length);
+        }
+
         public Bitmap RenderIntoCanvas(
             DateTime now,
             SensorData data,
@@ -208,7 +233,9 @@ namespace P22Display
             float vinylAngleDeg,
             bool forceMusicMode,
             bool applyRotation,
-            Bitmap gameBackdrop = null)
+            Bitmap gameBackdrop = null,
+            bool enablePixelShift = false,
+            float transitionProgress = 1f)
         {
             EnsureFonts();
             bool renderMusic = forceMusicMode || (_cfg.DialLayout == 5);
@@ -247,7 +274,19 @@ namespace P22Display
 
                     // Audio spectrum behind/around foreground telemetry
                     if (_cfg.AudioSpectrumEnabled && spectrum != null)
-                        DrawAudioSpectrum(g, spectrum, bassLevel, false);
+                        DrawAudioSpectrum(g, spectrum, bassLevel, false, null);
+
+                    // Subtle ±2px orbital anti-burn-in pixel shift on static foreground telemetry
+                    GraphicsState shiftState = null;
+                    if (enablePixelShift && _cfg.AntiBurnIn)
+                    {
+                        Point pt = BurnInOrbit[GetPixelShiftStep(now)];
+                        if (pt.X != 0 || pt.Y != 0)
+                        {
+                            shiftState = g.Save();
+                            g.TranslateTransform(pt.X, pt.Y);
+                        }
+                    }
 
                     switch (_cfg.DialLayout)
                     {
@@ -268,8 +307,39 @@ namespace P22Display
                             DrawClassicTemperatures(g, data.CpuTemp, data.GpuTemp);
                             break;
                     }
+
+                    if (shiftState != null)
+                        g.Restore(shiftState);
                 }
             }
+
+            // Smooth 320ms cross-fade blend before rotation
+            if (transitionProgress < 0.995f && _transitionFrom != null)
+            {
+                float t = transitionProgress < 0f ? 0f : transitionProgress;
+                float inv = 1f - t;
+                float eased = 1f - inv * inv * inv; // cubic ease-out
+
+                if (_transitionBlend == null)
+                    _transitionBlend = new Bitmap(Size, Size, PixelFormat.Format24bppRgb);
+
+                using (var gb = Graphics.FromImage(_transitionBlend))
+                using (var ia = new ImageAttributes())
+                {
+                    gb.DrawImageUnscaled(_transitionFrom, 0, 0);
+                    var cm = new ColorMatrix { Matrix33 = eased };
+                    ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                    gb.DrawImage(_canvas, new Rectangle(0, 0, Size, Size), 0, 0, Size, Size, GraphicsUnit.Pixel, ia);
+                }
+                using (var gc = Graphics.FromImage(_canvas))
+                    gc.DrawImageUnscaled(_transitionBlend, 0, 0);
+            }
+
+            // Snapshot upright unrotated frame for the next smooth scene transition
+            if (_lastUnrotated == null)
+                _lastUnrotated = new Bitmap(Size, Size, PixelFormat.Format24bppRgb);
+            using (var gl = Graphics.FromImage(_lastUnrotated))
+                gl.DrawImageUnscaled(_canvas, 0, 0);
 
             if (applyRotation) ApplyRotation(_canvas, _cfg.Rotation);
             return _canvas;
@@ -302,21 +372,25 @@ namespace P22Display
             _staticBaseKey = key;
         }
 
-        public byte[] EncodeJpegToBuffer(Bitmap bmp, out int length)
+        public byte[] EncodeJpegToBuffer(Bitmap bmp, out int length, bool isDynamicFrame = false)
         {
             _jpegStream.Position = 0;
             _jpegStream.SetLength(0);
 
+            int targetQuality = isDynamicFrame ? Math.Min(_cfg.JpegQuality, 82) : _cfg.JpegQuality;
+            if (targetQuality < 50) targetQuality = 50;
+            if (targetQuality > 100) targetQuality = 100;
+
             if (_jpegCodec != null)
             {
-                if (_jpegParams == null || _cachedQuality != _cfg.JpegQuality)
+                if (_jpegParams == null || _cachedQuality != targetQuality)
                 {
                     if (_jpegParams != null) _jpegParams.Dispose();
                     if (_jpegQualityParam != null) _jpegQualityParam.Dispose();
                     _jpegParams = new EncoderParameters(1);
-                    _jpegQualityParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)_cfg.JpegQuality);
+                    _jpegQualityParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)targetQuality);
                     _jpegParams.Param[0] = _jpegQualityParam;
-                    _cachedQuality = _cfg.JpegQuality;
+                    _cachedQuality = targetQuality;
                 }
                 bmp.Save(_jpegStream, _jpegCodec, _jpegParams);
             }
@@ -324,6 +398,16 @@ namespace P22Display
 
             length = (int)_jpegStream.Length;
             return _jpegStream.GetBuffer();
+        }
+
+        public byte[] EncodeBlackJpegToBuffer(out int length)
+        {
+            using (var black = new Bitmap(Size, Size, PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(black))
+                    g.Clear(Color.Black);
+                return EncodeJpegToBuffer(black, out length, true);
+            }
         }
 
         // ==================== BACKGROUND WITH ZOOM / PAN / SPEED ====================
@@ -426,10 +510,10 @@ namespace P22Display
 
         // ==================== AUDIO SPECTRUM VISUALIZER ====================
 
-        private void DrawAudioSpectrum(Graphics g, float[] spectrum, float bassLevel, bool musicMode)
+        private void DrawAudioSpectrum(Graphics g, float[] spectrum, float bassLevel, bool musicMode, Color? overrideColor)
         {
             if (spectrum == null || spectrum.Length == 0) return;
-            Color baseCol = AppConfig.ParseColor(_cfg.SpectrumColor, Color.White);
+            Color baseCol = overrideColor.HasValue ? overrideColor.Value : AppConfig.ParseColor(_cfg.SpectrumColor, Color.White);
 
             if (_cfg.SpectrumStyle == 2)
             {
@@ -949,9 +1033,17 @@ namespace P22Display
                 DrawCarbonRadialBg(g);
             }
 
+            // Resolve dynamic album ambient accent color (or fallback to monochrome/time color)
+            Color musicAccent = (_cfg.MusicAmbientColor && hasTrack && media.CoverAccentColor.A > 0)
+                ? media.CoverAccentColor
+                : AppConfig.ParseColor(_cfg.TimeColor, Color.White);
+            Color? specTint = (_cfg.MusicAmbientColor && hasTrack && media.CoverAccentColor.A > 0)
+                ? (Color?)media.CoverAccentColor
+                : null;
+
             // 2. Audio spectrum overlay
             if (_cfg.AudioSpectrumEnabled && spectrum != null)
-                DrawAudioSpectrum(g, spectrum, bassLevel, true);
+                DrawAudioSpectrum(g, spectrum, bassLevel, true, specTint);
 
             // 3. Outer circular playback progress arc
             if (_cfg.MusicShowProgress)
@@ -963,14 +1055,13 @@ namespace P22Display
 
                 if (progress > 0.002f)
                 {
-                    Color accent = AppConfig.ParseColor(_cfg.TimeColor, Color.White);
-                    using (var glowPen = new Pen(Color.FromArgb(85, accent), 8f))
+                    using (var glowPen = new Pen(Color.FromArgb(95, musicAccent), 8.5f))
                     {
                         glowPen.StartCap = LineCap.Round;
                         glowPen.EndCap = LineCap.Round;
                         g.DrawArc(glowPen, arcRect, -90f, 360f * progress);
                     }
-                    using (var fgPen = new Pen(accent, 3.6f))
+                    using (var fgPen = new Pen(musicAccent, 3.6f))
                     {
                         fgPen.StartCap = LineCap.Round;
                         fgPen.EndCap = LineCap.Round;
@@ -982,11 +1073,11 @@ namespace P22Display
             // 4. Centerpiece: Classic Vinyl (0), Blurred Cover Card (1), or Full-Bleed Artwork (2: no center overlay)
             if (_cfg.MusicStyle == 0)
             {
-                DrawVinylDisc(g, 270f, 224f, 268f, mediaCover, _cfg.MusicSpinVinyl ? vinylAngleDeg : 0f, isPlaying, bassLevel);
+                DrawVinylDisc(g, 270f, 224f, 268f, mediaCover, _cfg.MusicSpinVinyl ? vinylAngleDeg : 0f, isPlaying, bassLevel, musicAccent);
             }
             else if (_cfg.MusicStyle == 1)
             {
-                DrawAmbientCoverCenter(g, 270f, 214f, 224f, mediaCover, bassLevel);
+                DrawAmbientCoverCenter(g, 270f, 214f, 224f, mediaCover, bassLevel, musicAccent);
             }
 
             // 5. Track Title + Artist + Time / Playback info
@@ -1081,17 +1172,17 @@ namespace P22Display
             return _vinylDiscCache;
         }
 
-        private void DrawVinylDisc(Graphics g, float cx, float cy, float discD, Bitmap cover, float angleDeg, bool isPlaying, float bassLevel)
+        private void DrawVinylDisc(Graphics g, float cx, float cy, float discD, Bitmap cover, float angleDeg, bool isPlaying, float bassLevel, Color accent)
         {
             float r = discD * 0.5f;
 
-            // Subtle bass-reactive shadow glow behind vinyl
+            // Subtle bass-reactive ambient glow behind vinyl
             float glowGrow = 6f + bassLevel * 12f;
             using (var sh = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
                 g.FillEllipse(sh, cx - r - 4, cy - r + 6, discD + 8, discD + 8);
             if (bassLevel > 0.02f)
             {
-                using (var gp = new Pen(Color.FromArgb(Math.Min(110, (int)(bassLevel * 110)), 255, 255, 255), glowGrow))
+                using (var gp = new Pen(Color.FromArgb(Math.Min(120, (int)(bassLevel * 120)), accent), glowGrow))
                     g.DrawEllipse(gp, cx - r, cy - r, discD, discD);
             }
 
@@ -1125,7 +1216,7 @@ namespace P22Display
             g.Restore(rotState);
 
             // Center label rim & spindle hole
-            using (var labelRim = new Pen(Color.FromArgb(140, 255, 255, 255), 1.6f))
+            using (var labelRim = new Pen(Color.FromArgb(165, accent), 1.7f))
                 g.DrawEllipse(labelRim, cx - coverR, cy - coverR, coverD, coverD);
 
             using (var holeRim = new SolidBrush(Color.FromArgb(46, 46, 52)))
@@ -1163,7 +1254,7 @@ namespace P22Display
             }
         }
 
-        private static void DrawAmbientCoverCenter(Graphics g, float cx, float cy, float size, Bitmap cover, float bassLevel)
+        private static void DrawAmbientCoverCenter(Graphics g, float cx, float cy, float size, Bitmap cover, float bassLevel, Color accent)
         {
             float half = size * 0.5f;
             float x = cx - half, y = cy - half;
@@ -1192,9 +1283,9 @@ namespace P22Display
             }
             g.Restore(st);
 
-            int rimAlpha = Math.Min(210, (int)(95 + bassLevel * 115));
+            int rimAlpha = Math.Min(220, (int)(110 + bassLevel * 110));
             using (var rimP = UiUtil.RoundedRect(x, y, size, size, 24f))
-            using (var rimPen = new Pen(Color.FromArgb(rimAlpha, 255, 255, 255), 1.8f))
+            using (var rimPen = new Pen(Color.FromArgb(rimAlpha, accent), 2.0f))
                 g.DrawPath(rimPen, rimP);
         }
 
@@ -1298,6 +1389,9 @@ namespace P22Display
             InvalidateStaticBase();
             if (_vinylDiscCache != null) { _vinylDiscCache.Dispose(); _vinylDiscCache = null; }
             if (_canvas != null) { _canvas.Dispose(); _canvas = null; }
+            if (_lastUnrotated != null) { _lastUnrotated.Dispose(); _lastUnrotated = null; }
+            if (_transitionFrom != null) { _transitionFrom.Dispose(); _transitionFrom = null; }
+            if (_transitionBlend != null) { _transitionBlend.Dispose(); _transitionBlend = null; }
             if (_bgImage != null) { _bgImage.Dispose(); _bgImage = null; }
             if (_bgStream != null) { _bgStream.Dispose(); _bgStream = null; }
             if (_videoPlayer != null) { _videoPlayer.Dispose(); _videoPlayer = null; }

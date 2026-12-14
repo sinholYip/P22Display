@@ -25,6 +25,7 @@ namespace P22Display
         public DateTime PositionTimestampUtc;
         public DateTime LastPlayingUtc;
         public int CoverRevision;
+        public Color CoverAccentColor = Color.FromArgb(244, 244, 245);
 
         public double GetInterpolatedPositionSec(DateTime utcNow)
         {
@@ -144,6 +145,7 @@ namespace P22Display
                             _state.Artist = "";
                             _state.Album = "";
                             _state.SourceApp = "";
+                            _state.CoverAccentColor = Color.FromArgb(244, 244, 245);
                             if (_coverSquare != null) { _coverSquare.Dispose(); _coverSquare = null; }
                             if (_coverFull540 != null) { _coverFull540.Dispose(); _coverFull540 = null; }
                             if (_coverBlurredBg != null) { _coverBlurredBg.Dispose(); _coverBlurredBg = null; }
@@ -188,6 +190,7 @@ namespace P22Display
                     Bitmap newSquare = null;
                     Bitmap newFull540 = null;
                     Bitmap newBlurred = null;
+                    Color newAccent = Color.FromArgb(244, 244, 245);
                     bool updateCover = false;
 
                     if (trackChanged)
@@ -199,7 +202,7 @@ namespace P22Display
                             byte[] imgBytes = ReadThumbnailBytes(props.Thumbnail);
                             if (imgBytes != null && imgBytes.Length > 0)
                             {
-                                BuildCoverBitmaps(imgBytes, out newSquare, out newFull540, out newBlurred);
+                                BuildCoverBitmaps(imgBytes, out newSquare, out newFull540, out newBlurred, out newAccent);
                             }
                         }
                     }
@@ -226,6 +229,7 @@ namespace P22Display
                             _coverSquare = newSquare;
                             _coverFull540 = newFull540;
                             _coverBlurredBg = newBlurred;
+                            _state.CoverAccentColor = newAccent;
                             _coverRevision++;
                             _state.CoverRevision = _coverRevision;
                         }
@@ -359,11 +363,12 @@ namespace P22Display
             }
         }
 
-        public static void BuildCoverBitmaps(byte[] imgBytes, out Bitmap square260, out Bitmap full540, out Bitmap blurred540)
+        public static void BuildCoverBitmaps(byte[] imgBytes, out Bitmap square260, out Bitmap full540, out Bitmap blurred540, out Color accentColor)
         {
             square260 = null;
             full540 = null;
             blurred540 = null;
+            accentColor = Color.FromArgb(244, 244, 245);
             try
             {
                 using (var ms = new MemoryStream(imgBytes))
@@ -404,6 +409,9 @@ namespace P22Display
                             g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g2.DrawImage(tiny1, 0, 0, 16, 16);
                         }
+
+                        accentColor = ExtractVibrantAccentColor(tiny2);
+
                         blurred540 = new Bitmap(540, 540, PixelFormat.Format24bppRgb);
                         using (var g3 = Graphics.FromImage(blurred540))
                         {
@@ -421,7 +429,106 @@ namespace P22Display
                 if (square260 != null) { square260.Dispose(); square260 = null; }
                 if (full540 != null) { full540.Dispose(); full540 = null; }
                 if (blurred540 != null) { blurred540.Dispose(); blurred540 = null; }
+                accentColor = Color.FromArgb(244, 244, 245);
             }
+        }
+
+        /// <summary>
+        /// Extracts a luminous, harmonious dominant accent color from a 16x16 cover thumbnail
+        /// using 12-sector hue voting so opposing colors don't muddy into gray.
+        /// Falls back to crisp monochrome white for grayscale covers.
+        /// </summary>
+        private static Color ExtractVibrantAccentColor(Bitmap smallBmp)
+        {
+            const int Buckets = 12;
+            double[] wSum = new double[Buckets];
+            double[] rSum = new double[Buckets];
+            double[] gSum = new double[Buckets];
+            double[] bSum = new double[Buckets];
+
+            for (int y = 0; y < smallBmp.Height; y++)
+            {
+                for (int x = 0; x < smallBmp.Width; x++)
+                {
+                    Color c = smallBmp.GetPixel(x, y);
+                    double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+                    double max = Math.Max(r, Math.Max(g, b));
+                    double min = Math.Min(r, Math.Min(g, b));
+                    double d = max - min;
+                    double l = (max + min) * 0.5;
+                    if (d < 0.06 || l < 0.12 || l > 0.92) continue;
+
+                    double s = d / (1.0 - Math.Abs(2.0 * l - 1.0));
+                    if (s < 0.18) continue;
+
+                    double h;
+                    if (max == r) h = ((g - b) / d + (g < b ? 6.0 : 0.0)) * 60.0;
+                    else if (max == g) h = ((b - r) / d + 2.0) * 60.0;
+                    else h = ((r - g) / d + 4.0) * 60.0;
+
+                    int bucket = ((int)(h / 30.0)) % Buckets;
+                    if (bucket < 0) bucket += Buckets;
+
+                    double lumScore = 1.0 - Math.Abs(l - 0.55) * 1.4;
+                    if (lumScore < 0.2) lumScore = 0.2;
+                    double w = s * s * lumScore;
+
+                    wSum[bucket] += w;
+                    rSum[bucket] += r * w;
+                    gSum[bucket] += g * w;
+                    bSum[bucket] += b * w;
+                }
+            }
+
+            int best = -1;
+            double bestW = 0.35; // require minimal chromatic presence; else treat as monochrome
+            for (int i = 0; i < Buckets; i++)
+            {
+                if (wSum[i] > bestW) { bestW = wSum[i]; best = i; }
+            }
+            if (best < 0) return Color.FromArgb(244, 244, 245);
+
+            double avgR = rSum[best] / wSum[best];
+            double avgG = gSum[best] / wSum[best];
+            double avgB = bSum[best] / wSum[best];
+
+            // Convert winning RGB to HSL and lift into a vibrant dark-UI-friendly range
+            double mx = Math.Max(avgR, Math.Max(avgG, avgB));
+            double mn = Math.Min(avgR, Math.Min(avgG, avgB));
+            double delta = mx - mn;
+            double hue = 0.0;
+            if (delta > 0.001)
+            {
+                if (mx == avgR) hue = ((avgG - avgB) / delta + (avgG < avgB ? 6.0 : 0.0)) * 60.0;
+                else if (mx == avgG) hue = ((avgB - avgR) / delta + 2.0) * 60.0;
+                else hue = ((avgR - avgG) / delta + 4.0) * 60.0;
+            }
+            double light = (mx + mn) * 0.5;
+            double sat = delta > 0.001 ? delta / (1.0 - Math.Abs(2.0 * light - 1.0)) : 0.0;
+
+            sat = Math.Max(0.54, Math.Min(0.88, sat * 1.12));
+            light = Math.Max(0.60, Math.Min(0.76, light < 0.50 ? 0.64 : light));
+
+            return HslToColor(hue, sat, light);
+        }
+
+        private static Color HslToColor(double h, double s, double l)
+        {
+            double c = (1.0 - Math.Abs(2.0 * l - 1.0)) * s;
+            double x = c * (1.0 - Math.Abs((h / 60.0) % 2.0 - 1.0));
+            double m = l - c * 0.5;
+            double r = 0, g = 0, b = 0;
+            if (h < 60) { r = c; g = x; }
+            else if (h < 120) { r = x; g = c; }
+            else if (h < 180) { g = c; b = x; }
+            else if (h < 240) { g = x; b = c; }
+            else if (h < 300) { r = x; b = c; }
+            else { r = c; b = x; }
+
+            int R = Math.Max(0, Math.Min(255, (int)Math.Round((r + m) * 255.0)));
+            int G = Math.Max(0, Math.Min(255, (int)Math.Round((g + m) * 255.0)));
+            int B = Math.Max(0, Math.Min(255, (int)Math.Round((b + m) * 255.0)));
+            return Color.FromArgb(R, G, B);
         }
 
         private static T WaitWinRT<T>(IAsyncOperation<T> op, int timeoutMs)

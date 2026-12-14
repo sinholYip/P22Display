@@ -51,6 +51,7 @@ namespace P22Display
         public string CpuLabelColor = "#E5E7EB";
         public string GpuLabelColor = "#D4D4D8";
         public bool DynamicTempColor = true;
+        public bool AntiBurnIn = true;
         public string BackgroundImage = "";
         public float BackgroundDim = 0.40f;
         public string CpuSensorMatch = "CPU (Tctl/Tdie)";
@@ -69,7 +70,7 @@ namespace P22Display
         public float BgOffsetX = 0.00f;     // -1.00 .. +1.00
         public float BgOffsetY = 0.00f;     // -1.00 .. +1.00
         public float MediaSpeed = 1.00f;    // 0.50 .. 2.00
-        public int VideoFps = 18;           // 10 .. 24
+        public int VideoFps = 24;           // 10 .. 30
 
         // v2.0 Audio Spectrum / Visualizer (WASAPI Loopback)
         public bool AudioSpectrumEnabled = false;
@@ -82,6 +83,7 @@ namespace P22Display
         public int MusicStyle = 0;          // 0=经典旋转黑胶, 1=模糊封面卡片, 2=专辑图铺满
         public bool MusicSpinVinyl = true;
         public bool MusicShowProgress = true;
+        public bool MusicAmbientColor = true;
         public bool MusicOnlyAudioApps = false;
         public int MusicPauseGraceSec = 3;  // 1 .. 15
 
@@ -150,6 +152,7 @@ namespace P22Display
                         case "cpulabelcolor": if (!string.IsNullOrEmpty(val)) CpuLabelColor = val; break;
                         case "gpulabelcolor": if (!string.IsNullOrEmpty(val)) GpuLabelColor = val; break;
                         case "dynamictempcolor": DynamicTempColor = ParseBool(val, true); break;
+                        case "antiburnin": AntiBurnIn = ParseBool(val, true); break;
                         case "backgroundimage": BackgroundImage = val; break;
                         case "backgrounddim": BackgroundDim = ClampFloat(ParseFloat(val, 0.40f), 0f, 0.9f); break;
                         case "cpusensormatch": if (!string.IsNullOrEmpty(val)) CpuSensorMatch = val; break;
@@ -167,7 +170,7 @@ namespace P22Display
                         case "bgoffsetx": BgOffsetX = ClampFloat(ParseFloat(val, 0.0f), -1.0f, 1.0f); break;
                         case "bgoffsety": BgOffsetY = ClampFloat(ParseFloat(val, 0.0f), -1.0f, 1.0f); break;
                         case "mediaspeed": MediaSpeed = ClampFloat(ParseFloat(val, 1.0f), 0.5f, 2.0f); break;
-                        case "videofps": VideoFps = Clamp(ParseInt(val, 18), 10, 24); break;
+                        case "videofps": VideoFps = Clamp(ParseInt(val, 24), 10, 30); break;
 
                         // v2.0 Audio Spectrum
                         case "audiospectrumenabled": AudioSpectrumEnabled = ParseBool(val, false); break;
@@ -180,6 +183,7 @@ namespace P22Display
                         case "musicstyle": MusicStyle = Clamp(ParseInt(val, 0), 0, 2); break;
                         case "musicspinvinyl": MusicSpinVinyl = ParseBool(val, true); break;
                         case "musicshowprogress": MusicShowProgress = ParseBool(val, true); break;
+                        case "musicambientcolor": MusicAmbientColor = ParseBool(val, true); break;
                         case "musiconlyaudioapps": MusicOnlyAudioApps = ParseBool(val, false); break;
                         case "musicpausegracesec": MusicPauseGraceSec = Clamp(ParseInt(val, 3), 1, 15); break;
 
@@ -224,6 +228,7 @@ namespace P22Display
             sb.AppendLine("CpuLabelColor=" + CpuLabelColor);
             sb.AppendLine("GpuLabelColor=" + GpuLabelColor);
             sb.AppendLine("DynamicTempColor=" + (DynamicTempColor ? "true" : "false"));
+            sb.AppendLine("AntiBurnIn=" + (AntiBurnIn ? "true" : "false"));
             sb.AppendLine("BackgroundImage=" + (BackgroundImage ?? ""));
             sb.AppendLine("BackgroundDim=" + BackgroundDim.ToString("0.00", CultureInfo.InvariantCulture));
             sb.AppendLine("CpuSensorMatch=" + CpuSensorMatch);
@@ -255,6 +260,7 @@ namespace P22Display
             sb.AppendLine("MusicStyle=" + MusicStyle);
             sb.AppendLine("MusicSpinVinyl=" + (MusicSpinVinyl ? "true" : "false"));
             sb.AppendLine("MusicShowProgress=" + (MusicShowProgress ? "true" : "false"));
+            sb.AppendLine("MusicAmbientColor=" + (MusicAmbientColor ? "true" : "false"));
             sb.AppendLine("MusicOnlyAudioApps=" + (MusicOnlyAudioApps ? "true" : "false"));
             sb.AppendLine("MusicPauseGraceSec=" + MusicPauseGraceSec);
 
@@ -328,6 +334,7 @@ namespace P22Display
             MusicStyle = src.MusicStyle;
             MusicSpinVinyl = src.MusicSpinVinyl;
             MusicShowProgress = src.MusicShowProgress;
+            MusicAmbientColor = src.MusicAmbientColor;
         }
 
         private static bool ParseBool(string s, bool def)
