@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -10,27 +11,83 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Windows.UI.ViewManagement;
 
 namespace P22Display
 {
     sealed class MainForm : Form
     {
         private const string TaskName = "MSI_P22_CustomDisplay";
-        private const int WM_DEVICECHANGE = 0x0219;
+        private const int WM_SYSCOLORCHANGE = 0x0015;
         private const int WM_ENDSESSION = 0x0016;
+        private const int WM_SETTINGCHANGE = 0x001A;
+        private const int WM_ERASEBKGND = 0x0014;
+        private const int WM_NCCALCSIZE = 0x0083;
+        private const int WM_NCHITTEST = 0x0084;
+        private const int WM_NCPAINT = 0x0085;
+        private const int WM_NCACTIVATE = 0x0086;
+        private const int WM_NCLBUTTONDBLCLK = 0x00A3;
+        private const int WM_DEVICECHANGE = 0x0219;
+        private const int WM_THEMECHANGED = 0x031A;
+        private const int WM_DWMCOMPOSITIONCHANGED = 0x031E;
+        private const int WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320;
+        private const int HTCLIENT = 1;
+        private const int HTCAPTION = 2;
+        private const int SRCCOPY = 0x00CC0020;
         private const int TransitionDurationMs = 320;
-        [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
 
-        private static readonly Color BgWindow = UiTheme.BgWindow;
-        private static readonly Color BgCard = UiTheme.BgCard;
-        private static readonly Color BgSubtle = UiTheme.BgSubtle;
-        private static readonly Color BgHover = UiTheme.BgControlHover;
-        private static readonly Color BorderHair = UiTheme.BorderCard;
-        private static readonly Color TextPrimary = UiTheme.TextPrimary;
-        private static readonly Color TextSecondary = UiTheme.TextSecondary;
-        private static readonly Color TextDim = UiTheme.TextDim;
-        private static readonly Color StatusOk = UiTheme.StatusOk;
-        private static readonly Color StatusErr = UiTheme.StatusErr;
+        // Frameless Win11 Glass Shell Geometry (948 x 720)
+        private const int WinW = 948;
+        private const int WinH = 720;
+        private const int TitleBarH = 42;
+        private const int SidebarW = 276;
+        private const int ContentRadius = 8;
+        private const int GlassTopH = TitleBarH + ContentRadius + 2; // Extends behind _contentHost's 8px rounded top-left cutout -> zero black corner!
+
+        private static readonly Rectangle PreviewRect = new Rectangle(38, 52, 200, 200);
+        private static readonly Rectangle TelemetryRect = new Rectangle(16, 276, 244, 58);
+        private static readonly Rectangle BtnMinRect = new Rectangle(WinW - 92, 0, 46, 34);
+        private static readonly Rectangle BtnCloseRect = new Rectangle(WinW - 46, 0, 46, 34);
+        private static readonly Rectangle BtnScreenRect = new Rectangle(16, 344, 118, 32);
+        private static readonly Rectangle BtnRotRect = new Rectangle(142, 344, 118, 32);
+        private static readonly Rectangle[] NavItemRects =
+        {
+            new Rectangle(12, 396, 252, 36),
+            new Rectangle(12, 436, 252, 36),
+            new Rectangle(12, 476, 252, 36),
+            new Rectangle(12, 516, 252, 36)
+        };
+        private static readonly Rectangle[] UtilBtnRects =
+        {
+            new Rectangle(16, 634, 118, 30),
+            new Rectangle(142, 634, 118, 30),
+            new Rectangle(16, 670, 118, 30),
+            new Rectangle(142, 670, 118, 30)
+        };
+
+        private static readonly string[] NavTitles = { "基础显示", "表盘排版", "背景与音频", "音乐与联动" };
+        private static readonly FluentIcon[] NavIcons = { FluentIcon.Display, FluentIcon.Dial, FluentIcon.Media, FluentIcon.Music };
+        private static readonly string[] UtilTitles = { "打开配置", "方案目录", "隐藏托盘", "完全退出" };
+        private static readonly FluentIcon[] UtilIcons = { FluentIcon.Document, FluentIcon.Folder, FluentIcon.Hide, FluentIcon.Exit };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public int bmiColors; }
+
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+        [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
 
         private readonly string _appDir;
         private readonly string _configPath;
@@ -55,6 +112,8 @@ namespace P22Display
         private Bitmap _pendingPreviewBmp;
         private int _uiUpdateQueued;
         private System.Windows.Forms.Timer _saveTimer;
+        private System.Windows.Forms.Timer _themeSyncTimer;
+        private UISettings _uiSettings;
         private volatile bool _configDirty;
 
         private volatile bool _disposing;
@@ -78,33 +137,48 @@ namespace P22Display
         private long _lastUsbConnectAttemptMs = -100000;
         private bool _previewHasFrame;
 
+        // Reusable 32-bit Premultiplied ARGB DIB for zero-leak GPU frosted glass rendering
+        private IntPtr _glassMemDc, _glassDib, _glassOldBmp, _glassBits;
+        private int _glassW, _glassH;
+
+        // Glass Shell Interactive State (painted directly onto frosted glass DIB)
+        private int _activeTab;
+        private int _hoverZone = -1;     // 0=Min, 1=Close, 2=Screen, 3=Rotate, 10..13=Nav0..3, 20..23=Util0..3
+        private int _pressedZone = -1;
+        private Bitmap _previewFrame;
+        private bool _previewScreenOn = true;
+        private int _previewBrightness = 99;
+        private bool _previewDragging;
+        private Point _previewDragLast;
+        private string _connStatusText = "正在连接 P22 设备...";
+        private bool _connStatusOk;
+        private string _liveTempsText = "CPU --°C  ·  GPU --°C";
+        private string _sensorSourceText = "正在初始化传感器...";
+
         // Vinyl animation & spectrum buffer
         private readonly float[] _spectrumBuf = new float[AudioSpectrumAnalyzer.BandCount];
         private float _vinylAngleDeg;
         private long _lastVinylTickMs;
 
-        // Dynamic runtime override preset cache (for Lock / Fullscreen auto-switch)
+        // Dynamic runtime override preset cache
         private string _overridePresetName = "";
         private AppConfig _overridePresetCfg;
 
-        // Left & bottom controls
-        private CircularPreviewControl _preview;
-        private Label _lblConnStatus, _lblLiveTemps, _lblSensorSource;
-        private MonoButton _btnScreenToggle;
+        // Right Content Surface (_contentHost) & Controls
+        private Panel _contentHost;
+        private Label _lblPageTitle, _lblActivePresetBadge;
+        private Panel[] _tabPages;
         private PresetGalleryControl _presetGallery;
 
-        // Tab navigation
-        private MonoSegmented _tabBar;
-        private Panel[] _tabPages;
-
         // Tab 0: 基础显示
+        private MonoSegmented _segUiTheme, _segUiBackdrop;
         private MonoSlider _sldBrightness;
         private Label _lblBrightnessVal;
         private MonoSegmented _segRotation, _segRefresh;
         private MonoToggle _togShowDate, _togShowSeconds, _togShowRing, _togShowBars, _togDynamicTemp, _togSleepMode;
+        private MonoToggle _togAutoStart, _togMinToTray, _togAntiBurnIn;
         private MonoDropdown _ddFont;
         private ColorChip _chipTime, _chipDate, _chipCpu, _chipGpu;
-        private MonoToggle _togAutoStart, _togMinToTray, _togAntiBurnIn;
 
         // Tab 1: 表盘排版
         private MonoButton[] _dialBtns;
@@ -154,6 +228,8 @@ namespace P22Display
             _previewOnly = previewOnly;
             _allowVisible = !startMinimized;
 
+            UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
+
             if (!previewOnly) EnsureDefaultAutoStart();
 
             _sensors = new SensorReader(_config.CpuSensorMatch);
@@ -169,7 +245,7 @@ namespace P22Display
                 _mediaMonitor = new MediaMonitor();
                 _mediaMonitor.SetOnlyAudioApps(_config.MusicOnlyAudioApps);
 
-                WriteDiagLog("Startup(v2.0) | NVML=" + _sensors.NvmlReady +
+                WriteDiagLog("Startup(v2.2) | NVML=" + _sensors.NvmlReady +
                     " | HWiNFO=" + _sensors.HwInfoReady + " (count=" + _sensors.HwInfoSensorCount + ")" +
                     " | CPU=" + (_sensors.MatchedCpuSensor ?? "none") +
                     " | GPU=" + (_sensors.MatchedGpuSensor ?? "none"));
@@ -186,6 +262,15 @@ namespace P22Display
             if (!previewOnly)
             {
                 SystemEvents.SessionEnding += OnSystemSessionEnding;
+                SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
+                try
+                {
+                    _uiSettings = new UISettings();
+                    _uiSettings.ColorValuesChanged += OnWinRtColorValuesChanged;
+                }
+                catch { }
+                _themeSyncTimer = new System.Windows.Forms.Timer { Interval = 100 };
+                _themeSyncTimer.Tick += (s, e) => { _themeSyncTimer.Stop(); ApplyUiThemeAndBackdrop(); };
                 _saveTimer = new System.Windows.Forms.Timer { Interval = 350 };
                 _saveTimer.Tick += (s, e) => FlushConfigSave();
 
@@ -231,19 +316,16 @@ namespace P22Display
         public void SelectTabForPreview(int tabIndex)
         {
             if (tabIndex < 0 || tabIndex >= _tabPages.Length) return;
-            _tabBar.SelectedIndex = tabIndex;
             SwitchTabPage(tabIndex);
         }
 
         public void RenderSamplePreviewForScreenshot(int? overrideLayout, int? overrideMusicStyle, bool demoMusic, bool demoSpectrum, bool demoGameBlur = false)
         {
-            if (overrideLayout.HasValue)
-                _config.DialLayout = overrideLayout.Value;
-            if (overrideMusicStyle.HasValue)
-                _config.MusicStyle = overrideMusicStyle.Value;
-            if (demoSpectrum)
-                _config.AudioSpectrumEnabled = true;
+            if (overrideLayout.HasValue) _config.DialLayout = overrideLayout.Value;
+            if (overrideMusicStyle.HasValue) _config.MusicStyle = overrideMusicStyle.Value;
+            if (demoSpectrum) _config.AudioSpectrumEnabled = true;
 
+            ApplyUiThemeAndBackdrop();
             _renderer.UpdateConfig(_config);
             SyncUiFromConfig();
 
@@ -262,10 +344,7 @@ namespace P22Display
             }
 
             MediaSnapshot sampleMedia = null;
-            Bitmap sampleCover = null;
-            Bitmap sampleFull540 = null;
-            Bitmap sampleBlur = null;
-            Bitmap demoGameBg = null;
+            Bitmap sampleCover = null, sampleFull540 = null, sampleBlur = null, demoGameBg = null;
             bool forceMusic = demoMusic || _config.DialLayout == 5;
             if (forceMusic)
             {
@@ -310,13 +389,14 @@ namespace P22Display
             if (sampleBlur != null) sampleBlur.Dispose();
             if (demoGameBg != null) demoGameBg.Dispose();
 
-            _preview.SetFrame(bmp, true, _config.Brightness);
-            _lblConnStatus.Text = "●  已连接 MPG CORELIQUID P22";
-            _lblConnStatus.ForeColor = StatusOk;
-            _lblLiveTemps.Text = "CPU 64°C   ·   GPU 48°C";
-            _lblSensorSource.Text = "CPU 38% · GPU 72% · RAM 58%";
+            SetPreviewFrame(bmp, true, _config.Brightness);
+            _connStatusText = "已连接 MPG CORELIQUID P22";
+            _connStatusOk = true;
+            _liveTempsText = "CPU 64°C  ·  GPU 48°C";
+            _sensorSourceText = "CPU 38% · GPU 72% · RAM 58%";
             if (_lblMusicLive != null && sampleMedia != null)
                 _lblMusicLive.Text = "播放中: " + sampleMedia.Title + " — " + sampleMedia.Artist;
+            Invalidate();
         }
 
         public Bitmap RenderDialTileForPreview(int layout, int musicStyle, bool withSpectrum)
@@ -385,7 +465,6 @@ namespace P22Display
                     using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 540, 540),
                         Color.FromArgb(24, 52, 128), Color.FromArgb(148, 52, 22), 135f))
                         g.FillRectangle(bg, 0, 0, 540, 540);
-                    // Subtle warm glow around moon
                     using (var p = new GraphicsPath())
                     {
                         p.AddEllipse(250, 26, 220, 220);
@@ -409,188 +488,635 @@ namespace P22Display
 
                 using (var ms = new MemoryStream())
                 {
-                    hi.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    hi.Save(ms, ImageFormat.Png);
                     MediaMonitor.BuildCoverBitmaps(ms.ToArray(), out cover, out full540, out blur, out accent);
                 }
             }
         }
 
+        private void SetPreviewFrame(Bitmap bmp, bool screenOn, int brightness)
+        {
+            if (_previewFrame != null) _previewFrame.Dispose();
+            _previewFrame = bmp;
+            _previewScreenOn = screenOn;
+            _previewBrightness = brightness;
+            Invalidate(new Rectangle(PreviewRect.X - 6, PreviewRect.Y - 6, PreviewRect.Width + 12, PreviewRect.Height + 12));
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            UiTheme.ApplyWin11WindowChrome(Handle);
+            UiTheme.ApplyWin11Backdrop(Handle, SidebarW, GlassTopH, 0, 0);
             if (!_previewOnly)
                 _automation.AttachWindow(Handle);
         }
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.2.0 — Windows 11 同屏控制面板";
-            ClientSize = new Size(920, 742);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            // Frameless Win11 rounded window with genuine DWM drop shadow & native frosted glass
+            FormBorderStyle = FormBorderStyle.Sizable;
+            ControlBox = false;
+            Text = "";
+            MinimizeBox = true;
             MaximizeBox = false;
+            Size = new Size(WinW, WinH);
+            MinimumSize = new Size(WinW, WinH);
+            MaximumSize = new Size(WinW, WinH);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = BgWindow;
-            ForeColor = TextPrimary;
+            BackColor = Color.Black;
+            ForeColor = UiTheme.TextPrimary;
             Font = new Font("Microsoft YaHei UI", 9f);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
         }
 
-        private void BuildLayout()
+        // ==================== 32-BIT PREMULTIPLIED ARGB FROSTED GLASS SHELL ====================
+        private bool EnsureGlassDib(IntPtr targetHdc, int w, int h)
         {
-            // ========== TOP LEFT: Live Preview Card (352 x 548) ==========
-            var leftCard = new RoundedCard { Location = new Point(18, 18), Size = new Size(352, 548) };
-            Controls.Add(leftCard);
+            if (w <= 0 || h <= 0) return false;
+            if (_glassMemDc != IntPtr.Zero && _glassDib != IntPtr.Zero && _glassW == w && _glassH == h)
+                return true;
 
-            leftCard.Controls.Add(new Label
-            {
-                Text = "MPG CORELIQUID P22",
-                Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                BackColor = BgCard,
-                Location = new Point(20, 16),
-                Size = new Size(312, 22),
-                TextAlign = ContentAlignment.MiddleCenter
-            });
+            ReleaseGlassDib();
 
-            leftCard.Controls.Add(new Label
-            {
-                Text = "540 × 540 预览 · 滚轮缩放背景 / 拖拽偏移",
-                Font = new Font("Microsoft YaHei UI", 8.2f),
-                ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(16, 40),
-                Size = new Size(320, 18),
-                TextAlign = ContentAlignment.MiddleCenter
-            });
+            _glassMemDc = CreateCompatibleDC(targetHdc);
+            if (_glassMemDc == IntPtr.Zero) return false;
 
-            _preview = new CircularPreviewControl
+            var bi = new BITMAPINFO();
+            bi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h; // top-down
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = 0; // BI_RGB
+
+            _glassDib = CreateDIBSection(_glassMemDc, ref bi, 0, out _glassBits, IntPtr.Zero, 0);
+            if (_glassDib == IntPtr.Zero || _glassBits == IntPtr.Zero)
             {
-                Location = new Point(38, 66),
-                Size = new Size(276, 276),
-                BackColor = BgCard
-            };
-            _preview.PanDelta += (dx, dy) =>
+                ReleaseGlassDib();
+                return false;
+            }
+            _glassOldBmp = SelectObject(_glassMemDc, _glassDib);
+            _glassW = w;
+            _glassH = h;
+            return true;
+        }
+
+        private void ReleaseGlassDib()
+        {
+            if (_glassMemDc != IntPtr.Zero)
             {
-                if (string.IsNullOrEmpty(_config.BackgroundImage)) return;
-                ApplyChange(c =>
+                if (_glassOldBmp != IntPtr.Zero) { SelectObject(_glassMemDc, _glassOldBmp); _glassOldBmp = IntPtr.Zero; }
+                if (_glassDib != IntPtr.Zero) { DeleteObject(_glassDib); _glassDib = IntPtr.Zero; }
+                DeleteDC(_glassMemDc);
+                _glassMemDc = IntPtr.Zero;
+            }
+            _glassBits = IntPtr.Zero;
+            _glassW = 0;
+            _glassH = 0;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int w = ClientSize.Width, h = ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+
+            IntPtr targetHdc = e.Graphics.GetHdc();
+            try
+            {
+                if (!EnsureGlassDib(targetHdc, w, h)) return;
+
+                using (var dibBmp = new Bitmap(_glassW, _glassH, _glassW * 4, PixelFormat.Format32bppPArgb, _glassBits))
+                using (var g = Graphics.FromImage(dibBmp))
                 {
-                    c.BgOffsetX = ClampF(c.BgOffsetX + dx, -1f, 1f);
-                    c.BgOffsetY = ClampF(c.BgOffsetY + dy, -1f, 1f);
-                });
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(UiTheme.BackdropAvailable ? Color.Transparent : UiTheme.BgWindow);
+
+                    PaintGlassShell(g, w, h);
+                }
+
+                // Blit ONLY the DWM glass areas (top title bar, left sidebar, and tiny 10x10 corner behind _contentHost's 8px rounded cutout)
+                BitBlt(targetHdc, 0, 0, w, TitleBarH, _glassMemDc, 0, 0, SRCCOPY);
+                BitBlt(targetHdc, 0, TitleBarH, SidebarW, h - TitleBarH, _glassMemDc, 0, TitleBarH, SRCCOPY);
+                BitBlt(targetHdc, SidebarW, TitleBarH, ContentRadius + 2, ContentRadius + 2, _glassMemDc, SidebarW, TitleBarH, SRCCOPY);
+            }
+            finally
+            {
+                e.Graphics.ReleaseHdc(targetHdc);
+            }
+        }
+
+        private void PaintGlassShell(Graphics g, int w, int h)
+        {
+            bool dark = UiTheme.IsDark;
+            Color glassPrimary = dark ? Color.FromArgb(245, 250, 250, 252) : Color.FromArgb(245, 22, 22, 26);
+            Color glassSecondary = dark ? Color.FromArgb(200, 214, 214, 220) : Color.FromArgb(195, 76, 76, 86);
+            Color glassDim = dark ? Color.FromArgb(150, 186, 186, 196) : Color.FromArgb(155, 98, 98, 108);
+            Color dividerCol = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
+
+            // 1. Material-specific luminosity stabilization wash:
+            //    - Acrylic: subtle dark deepening / bright light frosted tint (prevents dingy gray Light Acrylic)
+            //    - Mica / Mica Alt: Color.Transparent so DWM's authentic desktop wallpaper tinting shows unimpeded
+            if (UiTheme.BackdropAvailable && UiTheme.AppliedBackdropType == UiTheme.BackdropAcrylic)
+            {
+                Color wash = dark ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(115, 255, 255, 255);
+                using (var wb = new SolidBrush(wash))
+                {
+                    g.FillRectangle(wb, 0, 0, w, GlassTopH);
+                    g.FillRectangle(wb, 0, GlassTopH, SidebarW, h - GlassTopH);
+                }
+            }
+
+            // 2. Top Integrated Win11 Title Bar (y = 0..42)
+            // Small Fluent squircle app mark at (16, 11)
+            using (var sq = UiUtil.RoundedRect(16, 11, 20, 20, 5.5f))
+            using (var sqBg = new LinearGradientBrush(new Rectangle(16, 11, 20, 20),
+                dark ? Color.FromArgb(235, 56, 62, 74) : Color.FromArgb(235, 42, 48, 60),
+                Color.FromArgb(235, 24, 27, 34), 135f))
+            using (var sqRim = new Pen(Color.FromArgb(dark ? 80 : 40, 255, 255, 255), 1f))
+            {
+                g.FillPath(sqBg, sq);
+                g.DrawPath(sqRim, sq);
+            }
+            using (var ringPen = new Pen(UiTheme.Accent, 1.8f))
+                g.DrawEllipse(ringPen, 19.5f, 14.5f, 13f, 13f);
+
+            using (var tf = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold))
+            using (var tb = new SolidBrush(glassPrimary))
+                g.DrawString("P22 Display", tf, tb, new RectangleF(44, 0, 110, TitleBarH), UiUtil.SfNear);
+
+            // Subtle version pill
+            using (var vp = UiUtil.RoundedRect(130, 12, 42, 18, 4f))
+            using (var vbg = new SolidBrush(dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0)))
+            using (var vf = new Font("Segoe UI", 7.6f, FontStyle.Bold))
+            using (var vb = new SolidBrush(glassSecondary))
+            {
+                g.FillPath(vbg, vp);
+                g.DrawString("v2.2", vf, vb, new RectangleF(130, 12, 42, 18), UiUtil.SfCenter);
+            }
+
+            // Authentic Win11 Top-Right Caption Buttons (Minimize & Close)
+            DrawCaptionButton(g, BtnMinRect, "\uE921", false, _hoverZone == 0, _pressedZone == 0, glassPrimary, dark);
+            DrawCaptionButton(g, BtnCloseRect, "\uE8BB", true, _hoverZone == 1, _pressedZone == 1, glassPrimary, dark);
+
+            // 3. Left Glass Sidebar — Live Circular P22 Preview (38, 52, 200, 200)
+            DrawGlassCircularPreview(g, PreviewRect, dark);
+
+            using (var hf = new Font("Microsoft YaHei UI", 7.5f))
+            using (var hb = new SolidBrush(glassDim))
+                g.DrawString("540×540 · 滚轮缩放 / 拖拽偏移", hf, hb, new RectangleF(16, 255, 244, 16), UiUtil.SfCenter);
+
+            // 4. Translucent Glass Telemetry Pill (16, 276, 244, 58)
+            Color teleFill = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(145, 255, 255, 255);
+            Color teleRim = dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0);
+            using (var tp = UiUtil.RoundedRect(TelemetryRect.X + 0.5f, TelemetryRect.Y + 0.5f, TelemetryRect.Width - 1f, TelemetryRect.Height - 1f, 6f))
+            using (var tbg = new SolidBrush(teleFill))
+            using (var tpen = new Pen(teleRim, 1f))
+            {
+                g.FillPath(tbg, tp);
+                g.DrawPath(tpen, tp);
+            }
+
+            Color dotCol = _connStatusOk ? UiTheme.StatusOk : (dark ? UiTheme.TextSecondary : UiTheme.TextDim);
+            using (var sf = new Font("Microsoft YaHei UI", 7.9f, FontStyle.Bold))
+            {
+                SizeF stSz = g.MeasureString(_connStatusText, sf, TelemetryRect.Width - 24, StringFormat.GenericTypographic);
+                float totalW = 7f + 6f + stSz.Width;
+                float sx = TelemetryRect.X + Math.Max(10f, (TelemetryRect.Width - totalW) * 0.5f);
+                using (var db = new SolidBrush(dotCol))
+                    g.FillEllipse(db, sx, TelemetryRect.Y + 9.5f, 6.5f, 6.5f);
+                using (var sb = new SolidBrush(_connStatusOk ? dotCol : glassSecondary))
+                    g.DrawString(_connStatusText, sf, sb, new RectangleF(sx + 11f, TelemetryRect.Y + 4f, TelemetryRect.Right - sx - 14f, 17f), UiUtil.SfNearEllipsis);
+            }
+
+            using (var tf = new Font("Bahnschrift", 12.2f, FontStyle.Bold))
+            using (var tb = new SolidBrush(glassPrimary))
+                g.DrawString(_liveTempsText, tf, tb, new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 21, TelemetryRect.Width - 16, 20), UiUtil.SfCenter);
+
+            using (var subF = new Font("Microsoft YaHei UI", 7.3f))
+            using (var subB = new SolidBrush(glassDim))
+                g.DrawString(_sensorSourceText, subF, subB, new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 40, TelemetryRect.Width - 16, 15), UiUtil.SfCenterEllipsis);
+
+            // 5. Two Quick Glass Buttons (Screen Toggle & Rotate 90°)
+            DrawGlassButton(g, BtnScreenRect, _config.ScreenOn ? "屏幕开启" : "屏幕关闭", FluentIcon.Power,
+                _hoverZone == 2, _pressedZone == 2, false, _config.ScreenOn ? UiTheme.StatusOk : Color.Empty, glassPrimary, glassSecondary, dark);
+            DrawGlassButton(g, BtnRotRect, "旋转 90°", FluentIcon.Rotate,
+                _hoverZone == 3, _pressedZone == 3, false, Color.Empty, glassPrimary, glassSecondary, dark);
+
+            using (var divP = new Pen(dividerCol, 1f))
+                g.DrawLine(divP, 20, 386, SidebarW - 20, 386);
+
+            // 6. Authentic Windows 11 Vertical NavigationView (4 items + 3x16px left Accent pill!)
+            using (var nfReg = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
+            using (var nfBold = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold))
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    Rectangle r = NavItemRects[i];
+                    bool sel = (i == _activeTab);
+                    bool hov = (_hoverZone == 10 + i);
+                    bool down = (_pressedZone == 10 + i);
+
+                    if (sel || hov || down)
+                    {
+                        Color fillCol;
+                        if (dark)
+                            fillCol = down ? Color.FromArgb(14, 255, 255, 255) : (sel ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(15, 255, 255, 255));
+                        else
+                            fillCol = down ? Color.FromArgb(110, 255, 255, 255) : (sel ? Color.FromArgb(190, 255, 255, 255) : Color.FromArgb(120, 255, 255, 255));
+
+                        using (var np = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 5f))
+                        using (var nb = new SolidBrush(fillCol))
+                            g.FillPath(nb, np);
+
+                        if (sel && !dark)
+                        {
+                            using (var np = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 5f))
+                            using (var npen = new Pen(Color.FromArgb(24, 0, 0, 0), 1f))
+                                g.DrawPath(npen, np);
+                        }
+                    }
+
+                    // Signature Win11 3x16px Left Accent Indicator Pill (WCAG contrast protected)
+                    Color navAccent = UiTheme.EnsureContrast(UiTheme.AccentIndicator, dark ? Color.FromArgb(46, 46, 46) : Color.FromArgb(245, 245, 245), 3.0);
+                    if (sel)
+                    {
+                        using (var pill = UiUtil.RoundedRect(r.X + 2f, r.Y + (r.Height - 16f) * 0.5f, 3f, 16f, 1.5f))
+                        using (var pb = new SolidBrush(navAccent))
+                            g.FillPath(pb, pill);
+                    }
+
+                    Color iconCol = sel ? navAccent : (hov ? glassPrimary : glassSecondary);
+                    Color txtCol = sel ? glassPrimary : (hov ? glassPrimary : glassSecondary);
+                    FluentIconDrawer.Draw(g, NavIcons[i], r.X + 16f, r.Y + (r.Height - 15f) * 0.5f, 15f, iconCol);
+                    using (var tb = new SolidBrush(txtCol))
+                        g.DrawString(NavTitles[i], sel ? nfBold : nfReg, tb, new RectangleF(r.X + 42f, r.Y, r.Width - 50f, r.Height), UiUtil.SfNear);
+                }
+            }
+
+            // 7. Bottom Utility Strip (2x2 glass buttons)
+            using (var divP = new Pen(dividerCol, 1f))
+                g.DrawLine(divP, 20, 622, SidebarW - 20, 622);
+
+            for (int i = 0; i < 4; i++)
+            {
+                DrawGlassButton(g, UtilBtnRects[i], UtilTitles[i], UtilIcons[i],
+                    _hoverZone == 20 + i, _pressedZone == 20 + i, i == 3, Color.Empty, glassPrimary, glassSecondary, dark);
+            }
+        }
+
+        private void DrawGlassCircularPreview(Graphics g, Rectangle r, bool dark)
+        {
+            int pad = 2;
+            var outer = new Rectangle(r.X + pad, r.Y + pad, r.Width - pad * 2, r.Height - pad * 2);
+            var inner = new Rectangle(r.X + 9, r.Y + 9, r.Width - 18, r.Height - 18);
+
+            // Soft circular elevation shadow
+            using (var sh = new SolidBrush(Color.FromArgb(dark ? 110 : 48, 0, 0, 0)))
+                g.FillEllipse(sh, outer.X, outer.Y + 3, outer.Width, outer.Height);
+
+            // Metallic circular bezel ring
+            using (var bezel = new LinearGradientBrush(outer,
+                dark ? Color.FromArgb(245, 62, 62, 68) : Color.FromArgb(245, 224, 226, 232),
+                dark ? Color.FromArgb(245, 24, 24, 28) : Color.FromArgb(245, 184, 188, 196), 135f))
+                g.FillEllipse(bezel, outer);
+            using (var rim = new Pen(dark ? Color.FromArgb(95, 255, 255, 255) : Color.FromArgb(90, 0, 0, 0), 1f))
+                g.DrawEllipse(rim, outer);
+
+            GraphicsState st = g.Save();
+            using (var clip = new GraphicsPath())
+            {
+                clip.AddEllipse(inner);
+                g.SetClip(clip);
+                if (_previewFrame != null && _previewScreenOn && _previewBrightness > 0)
+                {
+                    g.DrawImage(_previewFrame, inner);
+                    if (_previewBrightness < 95)
+                    {
+                        int alpha = (int)((100 - _previewBrightness) * 2.0f);
+                        using (var dim = new SolidBrush(Color.FromArgb(Math.Min(230, alpha), 0, 0, 0)))
+                            g.FillRectangle(dim, inner);
+                    }
+                }
+                else
+                {
+                    using (var blk = new SolidBrush(Color.FromArgb(255, 12, 12, 14)))
+                        g.FillEllipse(blk, inner);
+                    using (var f = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold))
+                    using (var b = new SolidBrush(Color.FromArgb(180, 180, 186)))
+                        g.DrawString(_previewScreenOn ? "等待画面..." : "屏幕已关闭", f, b, inner, UiUtil.SfCenter);
+                }
+            }
+            g.Restore(st);
+
+            using (var innerRim = new Pen(Color.FromArgb(110, 0, 0, 0), 1.4f))
+                g.DrawEllipse(innerRim, inner);
+        }
+
+        private static void DrawCaptionButton(Graphics g, Rectangle r, string glyph, bool isClose, bool hover, bool down, Color normalFg, bool dark)
+        {
+            if (hover || down)
+            {
+                Color bg;
+                if (isClose) bg = down ? Color.FromArgb(235, 178, 36, 24) : Color.FromArgb(242, 196, 43, 28);
+                else bg = dark
+                    ? (down ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(20, 255, 255, 255))
+                    : (down ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(18, 0, 0, 0));
+                using (var b = new SolidBrush(bg))
+                    g.FillRectangle(b, r);
+            }
+
+            Color fg = (isClose && (hover || down)) ? Color.White : normalFg;
+            if (UiTheme.HasSegoeFluentIcons)
+            {
+                using (var f = new Font("Segoe Fluent Icons", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var b = new SolidBrush(fg))
+                    g.DrawString(glyph, f, b, r, UiUtil.SfCenter);
+            }
+            else
+            {
+                using (var p = new Pen(fg, 1.2f))
+                {
+                    int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+                    if (isClose) { g.DrawLine(p, cx - 4, cy - 4, cx + 4, cy + 4); g.DrawLine(p, cx + 4, cy - 4, cx - 4, cy + 4); }
+                    else g.DrawLine(p, cx - 5, cy, cx + 5, cy);
+                }
+            }
+        }
+
+        private static void DrawGlassButton(Graphics g, Rectangle r, string text, FluentIcon icon, bool hover, bool down, bool isDanger, Color statusDot, Color primaryFg, Color secondaryFg, bool dark)
+        {
+            Color bg, bd, tc;
+            if (isDanger && (hover || down))
+            {
+                bg = down ? Color.FromArgb(210, 178, 36, 24) : Color.FromArgb(215, 196, 43, 28);
+                bd = Color.FromArgb(230, 196, 43, 28);
+                tc = Color.White;
+            }
+            else if (dark)
+            {
+                bg = down ? Color.FromArgb(20, 255, 255, 255) : (hover ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(22, 255, 255, 255));
+                bd = hover ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(32, 255, 255, 255);
+                tc = isDanger ? Color.FromArgb(255, 158, 168) : (hover ? primaryFg : primaryFg);
+            }
+            else
+            {
+                bg = down ? Color.FromArgb(140, 235, 235, 240) : (hover ? Color.FromArgb(215, 255, 255, 255) : Color.FromArgb(165, 255, 255, 255));
+                bd = hover ? Color.FromArgb(55, 0, 0, 0) : Color.FromArgb(34, 0, 0, 0);
+                tc = isDanger ? Color.FromArgb(196, 43, 28) : primaryFg;
+            }
+
+            using (var p = UiUtil.RoundedRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, 5f))
+            using (var fill = new SolidBrush(bg))
+            using (var pen = new Pen(bd, 1f))
+            {
+                g.FillPath(fill, p);
+                g.DrawPath(pen, p);
+            }
+
+            using (var f = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular))
+            {
+                float iconSz = 13f, gap = 5.5f;
+                float dotExtra = statusDot.A > 0 ? 10f : 0f;
+                SizeF tsz = g.MeasureString(text, f, r.Width, StringFormat.GenericTypographic);
+                float totalW = iconSz + gap + tsz.Width + dotExtra;
+                float sx = r.X + Math.Max(7f, (r.Width - totalW) * 0.5f);
+                float iy = r.Y + (r.Height - iconSz) * 0.5f;
+
+                FluentIconDrawer.Draw(g, icon, sx, iy, iconSz, isDanger && !hover ? tc : (hover ? tc : secondaryFg));
+                using (var tb = new SolidBrush(tc))
+                    g.DrawString(text, f, tb, new RectangleF(sx + iconSz + gap - 1f, r.Y, r.Right - (sx + iconSz + gap) - dotExtra + 2f, r.Height), UiUtil.SfNear);
+
+                if (statusDot.A > 0)
+                {
+                    using (var db = new SolidBrush(statusDot))
+                        g.FillEllipse(db, r.Right - 13f, r.Y + (r.Height - 6f) * 0.5f, 6f, 6f);
+                }
+            }
+        }
+
+        // Glass Shell Hit Testing & Pointer Interaction
+        private int HitTestGlassZone(Point pt)
+        {
+            if (BtnMinRect.Contains(pt)) return 0;
+            if (BtnCloseRect.Contains(pt)) return 1;
+            if (BtnScreenRect.Contains(pt)) return 2;
+            if (BtnRotRect.Contains(pt)) return 3;
+            for (int i = 0; i < NavItemRects.Length; i++) if (NavItemRects[i].Contains(pt)) return 10 + i;
+            for (int i = 0; i < UtilBtnRects.Length; i++) if (UtilBtnRects[i].Contains(pt)) return 20 + i;
+            return -1;
+        }
+
+        private bool IsInsidePreviewCircle(Point pt)
+        {
+            float cx = PreviewRect.X + PreviewRect.Width * 0.5f;
+            float cy = PreviewRect.Y + PreviewRect.Height * 0.5f;
+            float rad = PreviewRect.Width * 0.5f - 6f;
+            float dx = pt.X - cx, dy = pt.Y - cy;
+            return dx * dx + dy * dy <= rad * rad;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_previewDragging)
+            {
+                int dx = e.X - _previewDragLast.X;
+                int dy = e.Y - _previewDragLast.Y;
+                _previewDragLast = e.Location;
+                if ((dx != 0 || dy != 0) && !string.IsNullOrEmpty(_config.BackgroundImage))
+                {
+                    ApplyChange(c =>
+                    {
+                        c.BgOffsetX = ClampF(c.BgOffsetX + dx / 130f, -1f, 1f);
+                        c.BgOffsetY = ClampF(c.BgOffsetY + dy / 130f, -1f, 1f);
+                    });
+                    SyncUiFromConfig();
+                }
+                return;
+            }
+
+            int z = HitTestGlassZone(e.Location);
+            if (z != _hoverZone)
+            {
+                _hoverZone = z;
+                InvalidateGlassRegion();
+            }
+
+            if (z >= 0) Cursor = Cursors.Hand;
+            else if (IsInsidePreviewCircle(e.Location)) Cursor = Cursors.SizeAll;
+            else Cursor = Cursors.Default;
+
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverZone != -1 || _pressedZone != -1)
+            {
+                _hoverZone = -1;
+                _pressedZone = -1;
+                InvalidateGlassRegion();
+            }
+            if (!_previewDragging) Cursor = Cursors.Default;
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                int z = HitTestGlassZone(e.Location);
+                if (z >= 0)
+                {
+                    _pressedZone = z;
+                    InvalidateGlassRegion();
+                    return;
+                }
+                if (IsInsidePreviewCircle(e.Location))
+                {
+                    _previewDragging = true;
+                    _previewDragLast = e.Location;
+                    Capture = true;
+                    return;
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_previewDragging)
+            {
+                _previewDragging = false;
+                Capture = false;
+                return;
+            }
+
+            if (_pressedZone >= 0)
+            {
+                int fired = (_pressedZone == HitTestGlassZone(e.Location)) ? _pressedZone : -1;
+                _pressedZone = -1;
+                InvalidateGlassRegion();
+                if (fired >= 0) ExecuteGlassZoneAction(fired);
+                return;
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (IsInsidePreviewCircle(e.Location) && !string.IsNullOrEmpty(_config.BackgroundImage))
+            {
+                ApplyChange(c => c.BgZoom = ClampF(c.BgZoom + (e.Delta > 0 ? 0.08f : -0.08f), 1f, 2.5f));
                 SyncUiFromConfig();
-            };
-            _preview.ZoomDelta += dz =>
-            {
-                if (string.IsNullOrEmpty(_config.BackgroundImage)) return;
-                ApplyChange(c => c.BgZoom = ClampF(c.BgZoom + dz, 1f, 2.5f));
-                SyncUiFromConfig();
-            };
-            leftCard.Controls.Add(_preview);
+                return;
+            }
+            base.OnMouseWheel(e);
+        }
 
-            var statCard = new RoundedCard
-            {
-                Location = new Point(24, 356),
-                Size = new Size(304, 104),
-                FillColor = BgSubtle,
-                BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl,
-                DrawElevationSheen = false
-            };
-            leftCard.Controls.Add(statCard);
-
-            _lblConnStatus = new Label
-            {
-                Text = "●  正在连接 P22 设备...",
-                Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
-                ForeColor = TextSecondary,
-                BackColor = BgSubtle,
-                Location = new Point(12, 13),
-                Size = new Size(280, 20),
-                TextAlign = ContentAlignment.MiddleCenter
-            };
-            statCard.Controls.Add(_lblConnStatus);
-
-            _lblLiveTemps = new Label
-            {
-                Text = "CPU --°C   ·   GPU --°C",
-                Font = new Font("Bahnschrift", 15f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                BackColor = BgSubtle,
-                Location = new Point(12, 38),
-                Size = new Size(280, 28),
-                TextAlign = ContentAlignment.MiddleCenter
-            };
-            statCard.Controls.Add(_lblLiveTemps);
-
-            _lblSensorSource = new Label
-            {
-                Text = "正在初始化传感器...",
-                Font = new Font("Microsoft YaHei UI", 7.8f),
-                ForeColor = TextDim,
-                BackColor = BgSubtle,
-                Location = new Point(12, 71),
-                Size = new Size(280, 20),
-                TextAlign = ContentAlignment.MiddleCenter,
-                AutoEllipsis = true
-            };
-            statCard.Controls.Add(_lblSensorSource);
-
-            _btnScreenToggle = new MonoButton
-            {
-                Text = "屏幕：开启中",
-                Icon = FluentIcon.Power,
-                Location = new Point(24, 480),
-                Size = new Size(146, 44),
-                Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
-                BackColor = BgCard
-            };
-            _btnScreenToggle.Click += (s, e) => ToggleScreen();
-            leftCard.Controls.Add(_btnScreenToggle);
-
-            var btnQuickRot = new MonoButton
-            {
-                Text = "旋转 90°",
-                Icon = FluentIcon.Rotate,
-                Location = new Point(182, 480),
-                Size = new Size(146, 44),
-                Font = new Font("Microsoft YaHei UI", 9.2f),
-                BackColor = BgCard
-            };
-            btnQuickRot.Click += (s, e) =>
+        private void ExecuteGlassZoneAction(int zone)
+        {
+            if (zone == 0) { WindowState = FormWindowState.Minimized; }
+            else if (zone == 1) { Close(); }
+            else if (zone == 2) { ToggleScreen(); }
+            else if (zone == 3)
             {
                 int next = (_config.Rotation + 1) % 4;
                 _segRotation.SelectedIndex = next;
                 ApplyChange(c => c.Rotation = next);
-            };
-            leftCard.Controls.Add(btnQuickRot);
-
-            // ========== TOP RIGHT: Tab Bar + 4 Clean Settings Pages (516 x 548) ==========
-            int rx = 386, rw = 516;
-
-            _tabBar = new MonoSegmented
+            }
+            else if (zone >= 10 && zone <= 13)
             {
-                Location = new Point(rx, 18),
-                Size = new Size(rw, 36),
-                IsNavBar = true,
-                Items = new[] { "基础显示", "表盘排版", "背景与音频", "音乐与联动" },
-                Icons = new[] { FluentIcon.Display, FluentIcon.Dial, FluentIcon.Media, FluentIcon.Music },
-                Font = new Font("Microsoft YaHei UI", 8.8f),
-                BackColor = BgWindow
-            };
-            _tabBar.SelectedIndexChanged += (s, e) => SwitchTabPage(_tabBar.SelectedIndex);
-            Controls.Add(_tabBar);
+                SwitchTabPage(zone - 10);
+            }
+            else if (zone == 20) { try { Process.Start("notepad.exe", _configPath); } catch { } }
+            else if (zone == 21) { try { Process.Start("explorer.exe", PresetManager.GetPresetsDir(_appDir)); } catch { } }
+            else if (zone == 22) { Hide(); }
+            else if (zone == 23) { ExitApplication(); }
+        }
 
+        private void InvalidateGlassRegion()
+        {
+            Invalidate(new Rectangle(0, 0, WinW, GlassTopH));
+            Invalidate(new Rectangle(0, GlassTopH, SidebarW, WinH - GlassTopH));
+        }
+
+        // ==================== RIGHT WINUI 3 CONTENT HOST & PAGES ====================
+        private void BuildLayout()
+        {
+            _contentHost = new Panel
+            {
+                Location = new Point(SidebarW, TitleBarH),
+                Size = new Size(WinW - SidebarW, WinH - TitleBarH),
+                BackColor = UiTheme.BgContent
+            };
+            // Authentic Win11 NavigationViewContentGrid 8px rounded top-left corner revealing real frosted glass behind it
+            using (var gp = new GraphicsPath())
+            {
+                int cw = _contentHost.Width, ch = _contentHost.Height, d = ContentRadius * 2;
+                gp.AddArc(0, 0, d, d, 180, 90);
+                gp.AddLine(ContentRadius, 0, cw, 0);
+                gp.AddLine(cw, 0, cw, ch);
+                gp.AddLine(cw, ch, 0, ch);
+                gp.AddLine(0, ch, 0, ContentRadius);
+                gp.CloseFigure();
+                _contentHost.Region = new Region(gp);
+            }
+            _contentHost.Paint += (s, e) =>
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                int cw = _contentHost.Width, ch = _contentHost.Height, d = ContentRadius * 2;
+                using (var pen = new Pen(UiTheme.BorderContent, 1f))
+                {
+                    e.Graphics.DrawArc(pen, 0.5f, 0.5f, d, d, 180, 90);
+                    e.Graphics.DrawLine(pen, ContentRadius, 0.5f, cw, 0.5f);
+                    e.Graphics.DrawLine(pen, 0.5f, ContentRadius, 0.5f, ch);
+                }
+            };
+            Controls.Add(_contentHost);
+
+            // Page Header (x = 24, y = 10, w = 624, h = 30)
+            _lblPageTitle = new Label
+            {
+                Text = NavTitles[0],
+                Tag = "L:P",
+                Font = new Font("Microsoft YaHei UI", 14.2f, FontStyle.Bold),
+                ForeColor = UiTheme.TextPrimary,
+                BackColor = UiTheme.BgContent,
+                Location = new Point(24, 10),
+                Size = new Size(320, 30),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _contentHost.Controls.Add(_lblPageTitle);
+
+            _lblActivePresetBadge = new Label
+            {
+                Text = "",
+                Tag = "L:D",
+                Font = new Font("Microsoft YaHei UI", 8.2f),
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgContent,
+                Location = new Point(360, 14),
+                Size = new Size(288, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                AutoEllipsis = true
+            };
+            _contentHost.Controls.Add(_lblActivePresetBadge);
+
+            int rw = 624;
             _tabPages = new Panel[4];
             for (int i = 0; i < 4; i++)
             {
                 _tabPages[i] = new Panel
                 {
-                    Location = new Point(rx, 64),
-                    Size = new Size(rw, 502),
-                    BackColor = BgWindow,
+                    Location = new Point(24, 46),
+                    Size = new Size(rw, 490),
+                    BackColor = UiTheme.BgContent,
                     Visible = (i == 0)
                 };
-                Controls.Add(_tabPages[i]);
+                _contentHost.Controls.Add(_tabPages[i]);
             }
 
             BuildTab0Display(_tabPages[0], rw);
@@ -598,27 +1124,28 @@ namespace P22Display
             BuildTab2MediaAudio(_tabPages[2], rw);
             BuildTab3MusicAuto(_tabPages[3], rw);
 
-            // ========== BOTTOM FULL-WIDTH STRIP: Preset Thumbnail Gallery (884 x 146) ==========
-            var cardGallery = new RoundedCard { Location = new Point(18, 578), Size = new Size(884, 146) };
-            Controls.Add(cardGallery);
+            // Bottom Integrated Preset Gallery Card (x = 24, y = 544, w = 624, h = 124)
+            var cardGallery = new RoundedCard { Location = new Point(24, 544), Size = new Size(rw, 124) };
+            _contentHost.Controls.Add(cardGallery);
 
             cardGallery.Controls.Add(new FluentSectionHeader
             {
                 Text = "方案库",
                 Icon = FluentIcon.Gallery,
-                Location = new Point(20, 11),
-                Size = new Size(80, 22),
-                BackColor = BgCard
+                Location = new Point(18, 9),
+                Size = new Size(76, 22),
+                BackColor = UiTheme.BgCard
             });
 
             cardGallery.Controls.Add(new Label
             {
-                Text = "点击缩略图一键切换表盘、排版、背景与音频频谱方案 · 悬停右上角可删除",
-                Font = new Font("Microsoft YaHei UI", 8f),
-                ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(104, 12),
-                Size = new Size(560, 20),
+                Text = "点击缩略图一键切换表盘、排版与频谱方案 · 悬停右上角删除",
+                Tag = "L:D",
+                Font = new Font("Microsoft YaHei UI", 7.9f),
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
+                Location = new Point(98, 10),
+                Size = new Size(382, 20),
                 TextAlign = ContentAlignment.MiddleLeft
             });
 
@@ -626,14 +1153,11 @@ namespace P22Display
             {
                 Text = "保存当前方案",
                 Icon = FluentIcon.Save,
-                Location = new Point(748, 9),
+                ButtonStyle = FluentButtonStyle.Accent,
+                Location = new Point(490, 7),
                 Size = new Size(116, 26),
-                NormalBg = UiTheme.Accent,
-                HoverBg = UiTheme.AccentHover,
-                BorderColor = UiTheme.Accent,
-                TextColor = UiTheme.AccentText,
                 Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold),
-                BackColor = BgCard
+                BackColor = UiTheme.BgCard
             };
             btnSavePreset.Click += (s, e) => PromptSavePreset();
             cardGallery.Controls.Add(btnSavePreset);
@@ -641,9 +1165,9 @@ namespace P22Display
 
             _presetGallery = new PresetGalleryControl
             {
-                Location = new Point(12, 38),
-                Size = new Size(860, 100),
-                BackColor = BgCard
+                Location = new Point(10, 36),
+                Size = new Size(604, 84),
+                BackColor = UiTheme.BgCard
             };
             _presetGallery.PresetSelected += name => LoadSelectedPreset(name);
             _presetGallery.PresetDeleteRequested += name => DeleteNamedPreset(name);
@@ -653,20 +1177,64 @@ namespace P22Display
 
         private void SwitchTabPage(int idx)
         {
+            if (idx < 0 || idx >= _tabPages.Length) return;
+            _activeTab = idx;
             for (int i = 0; i < _tabPages.Length; i++)
                 _tabPages[i].Visible = (i == idx);
+            if (_lblPageTitle != null) _lblPageTitle.Text = NavTitles[idx];
+            InvalidateGlassRegion();
         }
 
-        // -------------------- TAB 0: 基础显示 --------------------
+        // -------------------- TAB 0: 基础显示 (w=624, h=490) --------------------
         private void BuildTab0Display(Panel page, int rw)
         {
-            // Card 1: Display Controls (y=0, h=146)
-            var cardDisp = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 146) };
+            // Card 1: WinUI 3 Theme & Material Switcher (y=0, h=110)
+            var cardAppearance = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 110) };
+            page.Controls.Add(cardAppearance);
+            AddCardTitle(cardAppearance, "外观与材质（Windows 11 原生毛玻璃 · 实时切换）", 540, FluentIcon.Theme);
+
+            AddFieldLabel(cardAppearance, "应用主题", 18, 38, 72);
+            _segUiTheme = new MonoSegmented
+            {
+                Location = new Point(94, 35),
+                Size = new Size(512, 28),
+                Items = new[] { "跟随系统", "深色模式", "浅色模式" },
+                BackColor = UiTheme.BgCard
+            };
+            _segUiTheme.SelectedIndexChanged += (s, e) =>
+            {
+                if (_updatingUi) return;
+                int mode = _segUiTheme.SelectedIndex;
+                ApplyChange(c => c.UiThemeMode = mode);
+                ApplyUiThemeAndBackdrop();
+            };
+            cardAppearance.Controls.Add(_segUiTheme);
+
+            AddFieldLabel(cardAppearance, "窗口材质", 18, 74, 72);
+            _segUiBackdrop = new MonoSegmented
+            {
+                Location = new Point(94, 71),
+                Size = new Size(512, 28),
+                Items = new[] { "Acrylic 毛玻璃", "Mica 云母", "Mica Alt 增强云母" },
+                BackColor = UiTheme.BgCard
+            };
+            _segUiBackdrop.SelectedIndexChanged += (s, e) =>
+            {
+                if (_updatingUi) return;
+                int[] codes = { UiTheme.BackdropAcrylic, UiTheme.BackdropMica, UiTheme.BackdropMicaAlt };
+                int bd = codes[_segUiBackdrop.SelectedIndex];
+                ApplyChange(c => c.UiBackdropType = bd);
+                ApplyUiThemeAndBackdrop();
+            };
+            cardAppearance.Controls.Add(_segUiBackdrop);
+
+            // Card 2: Display Controls (y=120, h=140)
+            var cardDisp = new RoundedCard { Location = new Point(0, 120), Size = new Size(rw, 140) };
             page.Controls.Add(cardDisp);
             AddCardTitle(cardDisp, "显示控制", 440, FluentIcon.Display);
 
-            AddFieldLabel(cardDisp, "亮度", 20, 41, 68);
-            _sldBrightness = new MonoSlider { Location = new Point(92, 40), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "亮度", 18, 38, 72);
+            _sldBrightness = new MonoSlider { Location = new Point(94, 37), Size = new Size(452, 24), Minimum = 0, Maximum = 100, BackColor = UiTheme.BgCard };
             _sldBrightness.ValueChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -674,15 +1242,15 @@ namespace P22Display
                 ApplyChange(c => { c.Brightness = _sldBrightness.Value; if (c.Brightness > 0) c.ScreenOn = true; });
             };
             cardDisp.Controls.Add(_sldBrightness);
-            _lblBrightnessVal = AddValueLabel(cardDisp, "99%", 446, 41, 50, TextPrimary);
+            _lblBrightnessVal = AddValueLabel(cardDisp, "99%", 552, 38, 54, true);
 
-            AddFieldLabel(cardDisp, "旋转", 20, 75, 68);
-            _segRotation = new MonoSegmented { Location = new Point(92, 72), Size = new Size(404, 28), Items = new[] { "0° 默认", "90°", "180°", "270°" }, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "旋转", 18, 70, 72);
+            _segRotation = new MonoSegmented { Location = new Point(94, 67), Size = new Size(512, 28), Items = new[] { "0° 默认", "90°", "180°", "270°" }, BackColor = UiTheme.BgCard };
             _segRotation.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.Rotation = _segRotation.SelectedIndex); };
             cardDisp.Controls.Add(_segRotation);
 
-            AddFieldLabel(cardDisp, "刷新", 20, 110, 68);
-            _segRefresh = new MonoSegmented { Location = new Point(92, 107), Size = new Size(404, 28), Items = new[] { "0.3s 极速", "0.5s 推荐", "1.0s 标准", "2.0s 节能" }, BackColor = BgCard };
+            AddFieldLabel(cardDisp, "刷新", 18, 104, 72);
+            _segRefresh = new MonoSegmented { Location = new Point(94, 101), Size = new Size(512, 28), Items = new[] { "0.3s 极速", "0.5s 推荐", "1.0s 标准", "2.0s 节能" }, BackColor = UiTheme.BgCard };
             _segRefresh.SelectedIndexChanged += (s, e) =>
             {
                 if (_updatingUi) return;
@@ -691,87 +1259,54 @@ namespace P22Display
             };
             cardDisp.Controls.Add(_segRefresh);
 
-            // Card 2: Elements & Colors (y=158, h=218)
-            var cardStyle = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 218) };
+            // Card 3: Elements, Colors & System Run (y=270, h=220)
+            var cardStyle = new RoundedCard { Location = new Point(0, 270), Size = new Size(rw, 220) };
             page.Controls.Add(cardStyle);
-            AddCardTitle(cardStyle, "画面元素与配色", 440, FluentIcon.Palette);
+            AddCardTitle(cardStyle, "画面元素、配色与系统运行（关机优雅息屏）", 540, FluentIcon.Palette);
 
-            _togShowDate = CreateToggle(cardStyle, "显示日期与星期", 20, 40, 228, v => ApplyChange(c => c.ShowDate = v));
-            _togShowSeconds = CreateToggle(cardStyle, "显示秒数 (HH:mm:ss)", 268, 40, 228, v => ApplyChange(c => c.ShowSeconds = v));
-            _togShowRing = CreateToggle(cardStyle, "外圈装饰光环", 20, 69, 228, v => ApplyChange(c => c.ShowRing = v));
-            _togShowBars = CreateToggle(cardStyle, "温度 / 负载进度条", 268, 69, 228, v => ApplyChange(c => c.ShowTempBars = v));
-            _togDynamicTemp = CreateToggle(cardStyle, "高温变色 (≥60°C)", 20, 98, 228, v => ApplyChange(c => c.DynamicTempColor = v));
-            _togSleepMode = CreateToggle(cardStyle, "待机保持开机动画", 268, 98, 228, v => ApplyChange(c => c.SleepMode = v ? 1 : 0));
+            _togShowDate = CreateToggle(cardStyle, "显示日期与星期", 18, 36, 190, v => ApplyChange(c => c.ShowDate = v));
+            _togShowSeconds = CreateToggle(cardStyle, "显示秒数 (HH:mm:ss)", 218, 36, 190, v => ApplyChange(c => c.ShowSeconds = v));
+            _togShowRing = CreateToggle(cardStyle, "外圈装饰光环", 418, 36, 190, v => ApplyChange(c => c.ShowRing = v));
 
-            AddHairline(cardStyle, 20, 132, rw - 40);
+            _togShowBars = CreateToggle(cardStyle, "温度 / 负载进度条", 18, 64, 190, v => ApplyChange(c => c.ShowTempBars = v));
+            _togDynamicTemp = CreateToggle(cardStyle, "高温变色 (≥60°C)", 218, 64, 190, v => ApplyChange(c => c.DynamicTempColor = v));
+            _togAntiBurnIn = CreateToggle(cardStyle, "防残影微偏移", 418, 64, 190, v => ApplyChange(c => c.AntiBurnIn = v));
 
-            AddFieldLabel(cardStyle, "字体", 20, 145, 68);
-            _ddFont = new MonoDropdown { Location = new Point(92, 142), Size = new Size(196, 28), BackColor = BgCard };
+            _togAutoStart = CreateToggle(cardStyle, "开机静默自启", 18, 92, 190, v => SetAutoStart(v));
+            _togMinToTray = CreateToggle(cardStyle, "关闭最小化托盘", 218, 92, 190, v => ApplyChange(c => c.MinimizeToTray = v));
+            _togSleepMode = CreateToggle(cardStyle, "待机保持动画", 418, 92, 190, v => ApplyChange(c => c.SleepMode = v ? 1 : 0));
+
+            AddHairline(cardStyle, 18, 125, rw - 36);
+
+            AddFieldLabel(cardStyle, "字体", 18, 136, 46);
+            _ddFont = new MonoDropdown { Location = new Point(68, 133), Size = new Size(298, 28), BackColor = UiTheme.BgCard };
             _ddFont.SetItems(GetPreferredFonts());
             _ddFont.SelectedChanged += (s, e) => { if (!_updatingUi && !string.IsNullOrEmpty(_ddFont.SelectedItem)) ApplyChange(c => c.FontFamily = _ddFont.SelectedItem); };
             cardStyle.Controls.Add(_ddFont);
 
-            var btnMonoPreset = new MonoButton { Text = "黑白灰预设", Location = new Point(296, 142), Size = new Size(96, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnMonoPreset = new MonoButton { Text = "黑白灰预设", Location = new Point(376, 133), Size = new Size(110, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = UiTheme.BgCard };
             btnMonoPreset.Click += (s, e) => ApplyMonoPreset();
             cardStyle.Controls.Add(btnMonoPreset);
 
-            var btnColorPreset = new MonoButton { Text = "青紫预设", Location = new Point(400, 142), Size = new Size(96, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnColorPreset = new MonoButton { Text = "青紫预设", Location = new Point(496, 133), Size = new Size(110, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = UiTheme.BgCard };
             btnColorPreset.Click += (s, e) => ApplyAccentPreset();
             cardStyle.Controls.Add(btnColorPreset);
 
-            _chipTime = CreateChip(cardStyle, "时间颜色", 20, 179, () => PickColor(c => c.TimeColor, (c, h) => c.TimeColor = h), 113);
-            _chipDate = CreateChip(cardStyle, "日期颜色", 141, 179, () => PickColor(c => c.DateColor, (c, h) => c.DateColor = h), 113);
-            _chipCpu = CreateChip(cardStyle, "CPU 颜色", 262, 179, () => PickColor(c => c.CpuLabelColor, (c, h) => c.CpuLabelColor = h), 113);
-            _chipGpu = CreateChip(cardStyle, "GPU 颜色", 383, 179, () => PickColor(c => c.GpuLabelColor, (c, h) => c.GpuLabelColor = h), 113);
-
-            // Card 3: System (y=388, h=114)
-            var cardSys = new RoundedCard { Location = new Point(0, 388), Size = new Size(rw, 114) };
-            page.Controls.Add(cardSys);
-            AddCardTitle(cardSys, "系统与运行（关机自动优雅息屏）", 440, FluentIcon.Settings);
-
-            _togAutoStart = CreateToggle(cardSys, "开机静默自启", 20, 40, 146, v => SetAutoStart(v));
-            _togMinToTray = CreateToggle(cardSys, "关闭最小化托盘", 176, 40, 156, v => ApplyChange(c => c.MinimizeToTray = v));
-            _togAntiBurnIn = CreateToggle(cardSys, "防残影微偏移", 342, 40, 154, v => ApplyChange(c => c.AntiBurnIn = v));
-
-            var btnCfg = new MonoButton { Text = "打开配置", Icon = FluentIcon.Document, Location = new Point(20, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
-            btnCfg.Click += (s, e) => { try { Process.Start("notepad.exe", _configPath); } catch { } };
-            cardSys.Controls.Add(btnCfg);
-
-            var btnOpenDir = new MonoButton { Text = "方案目录", Icon = FluentIcon.Folder, Location = new Point(141, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
-            btnOpenDir.Click += (s, e) => { try { Process.Start("explorer.exe", PresetManager.GetPresetsDir(_appDir)); } catch { } };
-            cardSys.Controls.Add(btnOpenDir);
-
-            var btnHide = new MonoButton { Text = "隐藏托盘", Icon = FluentIcon.Hide, Location = new Point(262, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
-            btnHide.Click += (s, e) => Hide();
-            cardSys.Controls.Add(btnHide);
-
-            var btnExit = new MonoButton
-            {
-                Text = "完全退出",
-                Icon = FluentIcon.Exit,
-                Location = new Point(383, 74),
-                Size = new Size(113, 28),
-                NormalBg = UiTheme.DangerBg,
-                HoverBg = UiTheme.DangerHover,
-                BorderColor = UiTheme.DangerBorder,
-                TextColor = UiTheme.DangerText,
-                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
-                BackColor = BgCard
-            };
-            btnExit.Click += (s, e) => ExitApplication();
-            cardSys.Controls.Add(btnExit);
+            _chipTime = CreateChip(cardStyle, "时间颜色", 18, 174, () => PickColor(c => c.TimeColor, (c, h) => c.TimeColor = h), 141);
+            _chipDate = CreateChip(cardStyle, "日期颜色", 167, 174, () => PickColor(c => c.DateColor, (c, h) => c.DateColor = h), 141);
+            _chipCpu = CreateChip(cardStyle, "CPU 颜色", 316, 174, () => PickColor(c => c.CpuLabelColor, (c, h) => c.CpuLabelColor = h), 141);
+            _chipGpu = CreateChip(cardStyle, "GPU 颜色", 465, 174, () => PickColor(c => c.GpuLabelColor, (c, h) => c.GpuLabelColor = h), 141);
         }
 
-        // -------------------- TAB 1: 表盘排版 --------------------
+        // -------------------- TAB 1: 表盘排版 (w=624, h=490) --------------------
         private void BuildTab1Layout(Panel page, int rw)
         {
-            // Card 1: Dial Layout Selector (y=0, h=146)
             var cardDials = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 146) };
             page.Controls.Add(cardDials);
-            AddCardTitle(cardDials, "表盘布局模板（6 套风格即时切换）", 440, FluentIcon.Dial);
+            AddCardTitle(cardDials, "表盘布局模板（6 套风格即时切换）", 480, FluentIcon.Dial);
 
             _dialBtns = new MonoButton[6];
-            int btnW = 152, btnH = 40, gapX = 10, gapY = 10;
+            int btnW = 190, btnH = 40, gapX = 9, gapY = 10;
             for (int i = 0; i < 6; i++)
             {
                 int idx = i;
@@ -780,33 +1315,28 @@ namespace P22Display
                 var b = new MonoButton
                 {
                     Text = DialTitles[i],
-                    Location = new Point(20 + col * (btnW + gapX), 42 + row * (btnH + gapY)),
+                    Location = new Point(18 + col * (btnW + gapX), 40 + row * (btnH + gapY)),
                     Size = new Size(btnW, btnH),
                     Font = new Font("Microsoft YaHei UI", 9f),
-                    BackColor = BgCard
+                    BackColor = UiTheme.BgCard
                 };
-                b.Click += (s, e) =>
-                {
-                    ApplyChange(c => c.DialLayout = idx);
-                    SyncUiFromConfig();
-                };
+                b.Click += (s, e) => { ApplyChange(c => c.DialLayout = idx); SyncUiFromConfig(); };
                 cardDials.Controls.Add(b);
                 _dialBtns[i] = b;
             }
 
-            // Card 2: Custom Font Scale & Element Position (y=158, h=220)
-            var cardPos = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 220) };
+            var cardPos = new RoundedCard { Location = new Point(0, 156), Size = new Size(rw, 212) };
             page.Controls.Add(cardPos);
-            AddCardTitle(cardPos, "自定义字号与元素位置", 360, FluentIcon.Sliders);
+            AddCardTitle(cardPos, "自定义字号与元素位置", 420, FluentIcon.Sliders);
 
             var btnResetPos = new MonoButton
             {
                 Text = "重置默认",
                 Icon = FluentIcon.Reset,
-                Location = new Point(406, 10),
+                Location = new Point(516, 8),
                 Size = new Size(90, 26),
                 Font = new Font("Microsoft YaHei UI", 8.2f),
-                BackColor = BgCard
+                BackColor = UiTheme.BgCard
             };
             btnResetPos.Click += (s, e) =>
             {
@@ -816,427 +1346,435 @@ namespace P22Display
             cardPos.Controls.Add(btnResetPos);
             btnResetPos.BringToFront();
 
-            AddFieldLabel(cardPos, "时间字号", 20, 48, 68);
-            _sldTimeScale = new MonoSlider { Location = new Point(92, 47), Size = new Size(348, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
-            _sldTimeScale.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblTimeScaleVal.Text = _sldTimeScale.Value + "%";
-                ApplyChange(c => c.TimeFontScale = _sldTimeScale.Value / 100f);
-            };
+            AddFieldLabel(cardPos, "时间字号", 18, 46, 72);
+            _sldTimeScale = new MonoSlider { Location = new Point(94, 45), Size = new Size(452, 24), Minimum = 60, Maximum = 150, BackColor = UiTheme.BgCard };
+            _sldTimeScale.ValueChanged += (s, e) => { if (_updatingUi) return; _lblTimeScaleVal.Text = _sldTimeScale.Value + "%"; ApplyChange(c => c.TimeFontScale = _sldTimeScale.Value / 100f); };
             cardPos.Controls.Add(_sldTimeScale);
-            _lblTimeScaleVal = AddValueLabel(cardPos, "100%", 446, 48, 50, TextPrimary);
+            _lblTimeScaleVal = AddValueLabel(cardPos, "100%", 552, 46, 54, true);
 
-            AddFieldLabel(cardPos, "时间位置", 20, 88, 68);
-            _sldTimeY = new MonoSlider { Location = new Point(92, 87), Size = new Size(348, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
-            _sldTimeY.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblTimeYVal.Text = FormatSignedPx(_sldTimeY.Value);
-                ApplyChange(c => c.TimeOffsetY = _sldTimeY.Value);
-            };
+            AddFieldLabel(cardPos, "时间位置", 18, 86, 72);
+            _sldTimeY = new MonoSlider { Location = new Point(94, 85), Size = new Size(452, 24), Minimum = -80, Maximum = 80, BackColor = UiTheme.BgCard };
+            _sldTimeY.ValueChanged += (s, e) => { if (_updatingUi) return; _lblTimeYVal.Text = FormatSignedPx(_sldTimeY.Value); ApplyChange(c => c.TimeOffsetY = _sldTimeY.Value); };
             cardPos.Controls.Add(_sldTimeY);
-            _lblTimeYVal = AddValueLabel(cardPos, "0px", 446, 88, 50, TextSecondary);
+            _lblTimeYVal = AddValueLabel(cardPos, "0px", 552, 86, 54, false);
 
-            AddFieldLabel(cardPos, "数据字号", 20, 128, 68);
-            _sldTempScale = new MonoSlider { Location = new Point(92, 127), Size = new Size(348, 24), Minimum = 60, Maximum = 150, BackColor = BgCard };
-            _sldTempScale.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblTempScaleVal.Text = _sldTempScale.Value + "%";
-                ApplyChange(c => c.TempFontScale = _sldTempScale.Value / 100f);
-            };
+            AddFieldLabel(cardPos, "数据字号", 18, 126, 72);
+            _sldTempScale = new MonoSlider { Location = new Point(94, 125), Size = new Size(452, 24), Minimum = 60, Maximum = 150, BackColor = UiTheme.BgCard };
+            _sldTempScale.ValueChanged += (s, e) => { if (_updatingUi) return; _lblTempScaleVal.Text = _sldTempScale.Value + "%"; ApplyChange(c => c.TempFontScale = _sldTempScale.Value / 100f); };
             cardPos.Controls.Add(_sldTempScale);
-            _lblTempScaleVal = AddValueLabel(cardPos, "100%", 446, 128, 50, TextPrimary);
+            _lblTempScaleVal = AddValueLabel(cardPos, "100%", 552, 126, 54, true);
 
-            AddFieldLabel(cardPos, "数据位置", 20, 168, 68);
-            _sldTempY = new MonoSlider { Location = new Point(92, 167), Size = new Size(348, 24), Minimum = -80, Maximum = 80, BackColor = BgCard };
-            _sldTempY.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblTempYVal.Text = FormatSignedPx(_sldTempY.Value);
-                ApplyChange(c => c.TempOffsetY = _sldTempY.Value);
-            };
+            AddFieldLabel(cardPos, "数据位置", 18, 166, 72);
+            _sldTempY = new MonoSlider { Location = new Point(94, 165), Size = new Size(452, 24), Minimum = -80, Maximum = 80, BackColor = UiTheme.BgCard };
+            _sldTempY.ValueChanged += (s, e) => { if (_updatingUi) return; _lblTempYVal.Text = FormatSignedPx(_sldTempY.Value); ApplyChange(c => c.TempOffsetY = _sldTempY.Value); };
             cardPos.Controls.Add(_sldTempY);
-            _lblTempYVal = AddValueLabel(cardPos, "0px", 446, 168, 50, TextSecondary);
+            _lblTempYVal = AddValueLabel(cardPos, "0px", 552, 166, 54, false);
 
-            // Card 3: Dial Info Card (y=390, h=112)
-            var cardInfo = new RoundedCard { Location = new Point(0, 390), Size = new Size(rw, 112) };
+            var cardInfo = new RoundedCard { Location = new Point(0, 378), Size = new Size(rw, 112) };
             page.Controls.Add(cardInfo);
-            AddCardTitle(cardInfo, "当前表盘说明", 440, FluentIcon.Info);
+            AddCardTitle(cardInfo, "当前表盘说明", 480, FluentIcon.Info);
 
             _lblDialDesc = new Label
             {
                 Text = DialDescriptions[0],
-                Font = new Font("Microsoft YaHei UI", 8.5f),
-                ForeColor = TextSecondary,
-                BackColor = BgCard,
-                Location = new Point(20, 38),
-                Size = new Size(476, 36)
+                Tag = "L:S",
+                Font = new Font("Microsoft YaHei UI", 8.6f),
+                ForeColor = UiTheme.TextSecondary,
+                BackColor = UiTheme.BgCard,
+                Location = new Point(18, 38),
+                Size = new Size(588, 36)
             };
             cardInfo.Controls.Add(_lblDialDesc);
 
-            AddHairline(cardInfo, 20, 78, rw - 40);
+            AddHairline(cardInfo, 18, 78, rw - 36);
 
             cardInfo.Controls.Add(new Label
             {
                 Text = "提示：表盘样式、字号缩放与位置偏移都会随方案一起保存，可在底部方案库一键切换。",
-                Font = new Font("Microsoft YaHei UI", 7.8f),
-                ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(20, 86),
-                Size = new Size(476, 18)
+                Tag = "L:D",
+                Font = new Font("Microsoft YaHei UI", 7.9f),
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
+                Location = new Point(18, 86),
+                Size = new Size(588, 18)
             });
         }
 
-        // -------------------- TAB 2: 背景与音频 --------------------
+        // -------------------- TAB 2: 背景与音频 (w=624, h=490) --------------------
         private void BuildTab2MediaAudio(Panel page, int rw)
         {
-            // Card 1: Background & Playback Control (y=0, h=284)
-            var cardBg = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 284) };
+            var cardBg = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 278) };
             page.Controls.Add(cardBg);
-            AddCardTitle(cardBg, "动态背景与裁剪控制（JPG / PNG / GIF / MP4）", 460, FluentIcon.Media);
+            AddCardTitle(cardBg, "动态背景与裁剪控制（JPG / PNG / GIF / MP4）", 540, FluentIcon.Media);
 
             var btnPickBg = new MonoButton
             {
                 Text = "选择图片 / GIF / MP4",
                 Icon = FluentIcon.Image,
-                Location = new Point(20, 38),
-                Size = new Size(166, 28),
-                NormalBg = UiTheme.Accent,
-                HoverBg = UiTheme.AccentHover,
-                BorderColor = UiTheme.Accent,
-                TextColor = UiTheme.AccentText,
+                ButtonStyle = FluentButtonStyle.Accent,
+                Location = new Point(18, 38),
+                Size = new Size(172, 28),
                 Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold),
-                BackColor = BgCard
+                BackColor = UiTheme.BgCard
             };
             btnPickBg.Click += (s, e) => ChooseBackground();
             cardBg.Controls.Add(btnPickBg);
 
-            var btnClearBg = new MonoButton { Text = "默认背景", Icon = FluentIcon.Wallpaper, Location = new Point(194, 38), Size = new Size(86, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnClearBg = new MonoButton { Text = "默认背景", Icon = FluentIcon.Wallpaper, Location = new Point(198, 38), Size = new Size(92, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = UiTheme.BgCard };
             btnClearBg.Click += (s, e) => { ApplyChange(c => c.BackgroundImage = ""); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnClearBg);
 
-            var btnResetCrop = new MonoButton { Text = "重置裁剪", Icon = FluentIcon.Reset, Location = new Point(288, 38), Size = new Size(86, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnResetCrop = new MonoButton { Text = "重置裁剪", Icon = FluentIcon.Reset, Location = new Point(298, 38), Size = new Size(92, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = UiTheme.BgCard };
             btnResetCrop.Click += (s, e) => { ApplyChange(c => { c.BgZoom = 1f; c.BgOffsetX = 0f; c.BgOffsetY = 0f; }); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnResetCrop);
 
             _lblBgFile = new Label
             {
                 Text = "默认碳黑背景",
-                ForeColor = TextDim,
-                BackColor = BgCard,
+                Tag = "L:D",
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.2f),
-                Location = new Point(380, 41),
-                Size = new Size(116, 22),
+                Location = new Point(398, 41),
+                Size = new Size(208, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
             };
             cardBg.Controls.Add(_lblBgFile);
 
-            AddFieldLabel(cardBg, "压暗", 20, 76, 68);
-            _sldBgDim = new MonoSlider { Location = new Point(92, 75), Size = new Size(348, 24), Minimum = 0, Maximum = 90, BackColor = BgCard };
-            _sldBgDim.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblBgDimVal.Text = _sldBgDim.Value + "%";
-                ApplyChange(c => c.BackgroundDim = _sldBgDim.Value / 100f);
-            };
+            AddFieldLabel(cardBg, "压暗", 18, 76, 72);
+            _sldBgDim = new MonoSlider { Location = new Point(94, 75), Size = new Size(452, 24), Minimum = 0, Maximum = 90, BackColor = UiTheme.BgCard };
+            _sldBgDim.ValueChanged += (s, e) => { if (_updatingUi) return; _lblBgDimVal.Text = _sldBgDim.Value + "%"; ApplyChange(c => c.BackgroundDim = _sldBgDim.Value / 100f); };
             cardBg.Controls.Add(_sldBgDim);
-            _lblBgDimVal = AddValueLabel(cardBg, "40%", 446, 76, 50, TextSecondary);
+            _lblBgDimVal = AddValueLabel(cardBg, "40%", 552, 76, 54, false);
 
-            AddFieldLabel(cardBg, "缩放", 20, 108, 68);
-            _sldBgZoom = new MonoSlider { Location = new Point(92, 107), Size = new Size(348, 24), Minimum = 100, Maximum = 250, BackColor = BgCard };
-            _sldBgZoom.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblBgZoomVal.Text = _sldBgZoom.Value + "%";
-                ApplyChange(c => c.BgZoom = _sldBgZoom.Value / 100f);
-            };
+            AddFieldLabel(cardBg, "缩放", 18, 108, 72);
+            _sldBgZoom = new MonoSlider { Location = new Point(94, 107), Size = new Size(452, 24), Minimum = 100, Maximum = 250, BackColor = UiTheme.BgCard };
+            _sldBgZoom.ValueChanged += (s, e) => { if (_updatingUi) return; _lblBgZoomVal.Text = _sldBgZoom.Value + "%"; ApplyChange(c => c.BgZoom = _sldBgZoom.Value / 100f); };
             cardBg.Controls.Add(_sldBgZoom);
-            _lblBgZoomVal = AddValueLabel(cardBg, "100%", 446, 108, 50, TextPrimary);
+            _lblBgZoomVal = AddValueLabel(cardBg, "100%", 552, 108, 54, true);
 
-            // Perfectly symmetrical 2-column Pan X / Pan Y (232px + 12px gutter + 232px = 476px)
-            AddFieldLabel(cardBg, "偏移 X", 20, 140, 48);
-            _sldBgOffX = new MonoSlider { Location = new Point(70, 139), Size = new Size(138, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
-            _sldBgOffX.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblBgOffXVal.Text = _sldBgOffX.Value + "%";
-                ApplyChange(c => c.BgOffsetX = _sldBgOffX.Value / 100f);
-            };
+            AddFieldLabel(cardBg, "偏移 X", 18, 140, 48);
+            _sldBgOffX = new MonoSlider { Location = new Point(70, 139), Size = new Size(186, 24), Minimum = -100, Maximum = 100, BackColor = UiTheme.BgCard };
+            _sldBgOffX.ValueChanged += (s, e) => { if (_updatingUi) return; _lblBgOffXVal.Text = _sldBgOffX.Value + "%"; ApplyChange(c => c.BgOffsetX = _sldBgOffX.Value / 100f); };
             cardBg.Controls.Add(_sldBgOffX);
-            _lblBgOffXVal = AddValueLabel(cardBg, "0%", 210, 140, 42, TextSecondary);
+            _lblBgOffXVal = AddValueLabel(cardBg, "0%", 260, 140, 44, false);
 
-            AddFieldLabel(cardBg, "偏移 Y", 264, 140, 48);
-            _sldBgOffY = new MonoSlider { Location = new Point(314, 139), Size = new Size(138, 24), Minimum = -100, Maximum = 100, BackColor = BgCard };
-            _sldBgOffY.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblBgOffYVal.Text = _sldBgOffY.Value + "%";
-                ApplyChange(c => c.BgOffsetY = _sldBgOffY.Value / 100f);
-            };
+            AddFieldLabel(cardBg, "偏移 Y", 320, 140, 48);
+            _sldBgOffY = new MonoSlider { Location = new Point(372, 139), Size = new Size(186, 24), Minimum = -100, Maximum = 100, BackColor = UiTheme.BgCard };
+            _sldBgOffY.ValueChanged += (s, e) => { if (_updatingUi) return; _lblBgOffYVal.Text = _sldBgOffY.Value + "%"; ApplyChange(c => c.BgOffsetY = _sldBgOffY.Value / 100f); };
             cardBg.Controls.Add(_sldBgOffY);
-            _lblBgOffYVal = AddValueLabel(cardBg, "0%", 454, 140, 42, TextSecondary);
+            _lblBgOffYVal = AddValueLabel(cardBg, "0%", 562, 140, 44, false);
 
-            AddHairline(cardBg, 20, 174, rw - 40);
+            AddHairline(cardBg, 18, 172, rw - 36);
 
-            AddFieldLabel(cardBg, "倍速", 20, 189, 68);
-            _segMediaSpeed = new MonoSegmented { Location = new Point(92, 186), Size = new Size(404, 28), Items = new[] { "0.5x 慢放", "1.0x 原速", "1.5x 加速", "2.0x 极速" }, BackColor = BgCard };
-            _segMediaSpeed.SelectedIndexChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                float[] spds = { 0.5f, 1.0f, 1.5f, 2.0f };
-                ApplyChange(c => c.MediaSpeed = spds[_segMediaSpeed.SelectedIndex]);
-            };
+            AddFieldLabel(cardBg, "倍速", 18, 186, 72);
+            _segMediaSpeed = new MonoSegmented { Location = new Point(94, 183), Size = new Size(512, 28), Items = new[] { "0.5x 慢放", "1.0x 原速", "1.5x 加速", "2.0x 极速" }, BackColor = UiTheme.BgCard };
+            _segMediaSpeed.SelectedIndexChanged += (s, e) => { if (_updatingUi) return; float[] spds = { 0.5f, 1.0f, 1.5f, 2.0f }; ApplyChange(c => c.MediaSpeed = spds[_segMediaSpeed.SelectedIndex]); };
             cardBg.Controls.Add(_segMediaSpeed);
 
-            AddFieldLabel(cardBg, "帧率", 20, 227, 68);
-            _segVideoFps = new MonoSegmented { Location = new Point(92, 224), Size = new Size(404, 28), Items = new[] { "10 FPS 省电", "18 FPS 标准", "24 FPS 推荐", "30 FPS 丝滑" }, BackColor = BgCard };
-            _segVideoFps.SelectedIndexChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                int[] fps = { 10, 18, 24, 30 };
-                ApplyChange(c => c.VideoFps = fps[_segVideoFps.SelectedIndex]);
-            };
+            AddFieldLabel(cardBg, "帧率", 18, 222, 72);
+            _segVideoFps = new MonoSegmented { Location = new Point(94, 219), Size = new Size(512, 28), Items = new[] { "10 FPS 省电", "18 FPS 标准", "24 FPS 推荐", "30 FPS 丝滑" }, BackColor = UiTheme.BgCard };
+            _segVideoFps.SelectedIndexChanged += (s, e) => { if (_updatingUi) return; int[] fps = { 10, 18, 24, 30 }; ApplyChange(c => c.VideoFps = fps[_segVideoFps.SelectedIndex]); };
             cardBg.Controls.Add(_segVideoFps);
 
             cardBg.Controls.Add(new Label
             {
                 Text = "小技巧：直接在左侧圆形预览图上滚轮缩放、左键拖拽即可实时调整背景裁剪位置。",
+                Tag = "L:D",
                 Font = new Font("Microsoft YaHei UI", 7.8f),
-                ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(20, 259),
-                Size = new Size(476, 18)
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
+                Location = new Point(18, 254),
+                Size = new Size(588, 18)
             });
 
-            // Card 2: Audio Spectrum / Visualizer (y=296, h=206)
-            var cardAudio = new RoundedCard { Location = new Point(0, 296), Size = new Size(rw, 206) };
+            var cardAudio = new RoundedCard { Location = new Point(0, 288), Size = new Size(rw, 202) };
             page.Controls.Add(cardAudio);
-            AddCardTitle(cardAudio, "实时音频频谱与律动（WASAPI 系统音频捕获）", 460, FluentIcon.Audio);
+            AddCardTitle(cardAudio, "实时音频频谱与律动（WASAPI 系统音频捕获）", 540, FluentIcon.Audio);
 
-            _togSpectrum = CreateToggle(cardAudio, "开启实时音频频谱 / 律动效果", 20, 42, 280, v => ApplyChange(c => c.AudioSpectrumEnabled = v));
-            _chipSpectrum = CreateChip(cardAudio, "频谱颜色", 383, 41, () => PickColor(c => c.SpectrumColor, (c, h) => c.SpectrumColor = h), 113);
+            _togSpectrum = CreateToggle(cardAudio, "开启实时音频频谱 / 律动效果", 18, 40, 320, v => ApplyChange(c => c.AudioSpectrumEnabled = v));
+            _chipSpectrum = CreateChip(cardAudio, "频谱颜色", 465, 39, () => PickColor(c => c.SpectrumColor, (c, h) => c.SpectrumColor = h), 141);
 
-            AddFieldLabel(cardAudio, "样式", 20, 82, 68);
-            _segSpecStyle = new MonoSegmented { Location = new Point(92, 79), Size = new Size(404, 28), Items = new[] { "外圈放射频谱", "底部跳动柱状", "低音光环律动" }, BackColor = BgCard };
+            AddFieldLabel(cardAudio, "样式", 18, 78, 72);
+            _segSpecStyle = new MonoSegmented { Location = new Point(94, 75), Size = new Size(512, 28), Items = new[] { "外圈放射频谱", "底部跳动柱状", "低音光环律动" }, BackColor = UiTheme.BgCard };
             _segSpecStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.SpectrumStyle = _segSpecStyle.SelectedIndex); };
             cardAudio.Controls.Add(_segSpecStyle);
 
-            AddFieldLabel(cardAudio, "灵敏度", 20, 122, 68);
-            _sldSpecSens = new MonoSlider { Location = new Point(92, 121), Size = new Size(348, 24), Minimum = 40, Maximum = 250, BackColor = BgCard };
-            _sldSpecSens.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblSpecSensVal.Text = _sldSpecSens.Value + "%";
-                ApplyChange(c => c.SpectrumSensitivity = _sldSpecSens.Value / 100f);
-            };
+            AddFieldLabel(cardAudio, "灵敏度", 18, 116, 72);
+            _sldSpecSens = new MonoSlider { Location = new Point(94, 115), Size = new Size(452, 24), Minimum = 40, Maximum = 250, BackColor = UiTheme.BgCard };
+            _sldSpecSens.ValueChanged += (s, e) => { if (_updatingUi) return; _lblSpecSensVal.Text = _sldSpecSens.Value + "%"; ApplyChange(c => c.SpectrumSensitivity = _sldSpecSens.Value / 100f); };
             cardAudio.Controls.Add(_sldSpecSens);
-            _lblSpecSensVal = AddValueLabel(cardAudio, "120%", 446, 122, 50, TextPrimary);
+            _lblSpecSensVal = AddValueLabel(cardAudio, "120%", 552, 116, 54, true);
 
-            AddHairline(cardAudio, 20, 155, rw - 40);
+            AddHairline(cardAudio, 18, 150, rw - 36);
 
             _lblAudioStatus = new Label
             {
                 Text = "频谱关闭时自动暂停 WASAPI 捕获，零后台占用；支持音箱/耳机切换自动重连。",
+                Tag = "L:D",
                 Font = new Font("Microsoft YaHei UI", 7.9f),
-                ForeColor = TextDim,
-                BackColor = BgCard,
-                Location = new Point(20, 165),
-                Size = new Size(476, 30)
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
+                Location = new Point(18, 160),
+                Size = new Size(588, 32)
             };
             cardAudio.Controls.Add(_lblAudioStatus);
         }
 
-        // -------------------- TAB 3: 音乐与联动 --------------------
+        // -------------------- TAB 3: 音乐与联动 (w=624, h=490) --------------------
         private void BuildTab3MusicAuto(Panel page, int rw)
         {
-            // Card 1: SMTC Music Mode (y=0, h=190)
-            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 190) };
+            var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 186) };
             page.Controls.Add(cardMusic);
-            AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）", 460, FluentIcon.Music);
+            AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）", 540, FluentIcon.Music);
 
-            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 34, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
-            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 34, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
-            _togMusicSpin = CreateToggle(cardMusic, "黑胶平滑旋转", 20, 60, 154, v => ApplyChange(c => c.MusicSpinVinyl = v));
-            _togMusicProgress = CreateToggle(cardMusic, "外圈进度弧线", 180, 60, 154, v => ApplyChange(c => c.MusicShowProgress = v));
-            _togMusicAmbient = CreateToggle(cardMusic, "封面自动取色", 340, 60, 156, v => ApplyChange(c => c.MusicAmbientColor = v));
+            _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 18, 34, 280, v => ApplyChange(c => c.MusicAutoSwitch = v));
+            _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 316, 34, 280, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
+            _togMusicSpin = CreateToggle(cardMusic, "黑胶平滑旋转", 18, 60, 186, v => ApplyChange(c => c.MusicSpinVinyl = v));
+            _togMusicProgress = CreateToggle(cardMusic, "外圈进度弧线", 216, 60, 186, v => ApplyChange(c => c.MusicShowProgress = v));
+            _togMusicAmbient = CreateToggle(cardMusic, "封面自动取色", 414, 60, 192, v => ApplyChange(c => c.MusicAmbientColor = v));
 
-            AddFieldLabel(cardMusic, "风格", 20, 91, 68);
-            _segMusicStyle = new MonoSegmented { Location = new Point(92, 88), Size = new Size(404, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = BgCard };
+            AddFieldLabel(cardMusic, "风格", 18, 90, 72);
+            _segMusicStyle = new MonoSegmented { Location = new Point(94, 87), Size = new Size(512, 28), Items = new[] { "经典旋转黑胶", "模糊封面卡片", "专辑图铺满" }, BackColor = UiTheme.BgCard };
             _segMusicStyle.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.MusicStyle = _segMusicStyle.SelectedIndex); };
             cardMusic.Controls.Add(_segMusicStyle);
 
-            AddFieldLabel(cardMusic, "暂停回切", 20, 124, 68);
-            _segMusicGrace = new MonoSegmented { Location = new Point(92, 121), Size = new Size(404, 28), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = BgCard };
-            _segMusicGrace.SelectedIndexChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                int[] secs = { 2, 3, 5, 10 };
-                ApplyChange(c => c.MusicPauseGraceSec = secs[_segMusicGrace.SelectedIndex]);
-            };
+            AddFieldLabel(cardMusic, "暂停回切", 18, 123, 72);
+            _segMusicGrace = new MonoSegmented { Location = new Point(94, 120), Size = new Size(512, 28), Items = new[] { "2 秒", "3 秒 推荐", "5 秒", "10 秒" }, BackColor = UiTheme.BgCard };
+            _segMusicGrace.SelectedIndexChanged += (s, e) => { if (_updatingUi) return; int[] secs = { 2, 3, 5, 10 }; ApplyChange(c => c.MusicPauseGraceSec = secs[_segMusicGrace.SelectedIndex]); };
             cardMusic.Controls.Add(_segMusicGrace);
 
             var musicStatusPill = new RoundedCard
             {
-                Location = new Point(20, 155),
-                Size = new Size(476, 25),
-                FillColor = BgSubtle,
-                BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl,
-                DrawElevationSheen = false
+                Location = new Point(18, 154),
+                Size = new Size(588, 24),
+                UseSubtleSurface = true,
+                Radius = UiTheme.RadiusControl
             };
             cardMusic.Controls.Add(musicStatusPill);
 
             _lblMusicLive = new Label
             {
-                Text = "♫  等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）",
+                Text = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）",
+                Tag = "L:S",
                 Font = new Font("Microsoft YaHei UI", 8f),
-                ForeColor = TextSecondary,
-                BackColor = BgSubtle,
+                ForeColor = UiTheme.TextSecondary,
+                BackColor = UiTheme.BgSubtle,
                 Location = new Point(10, 2),
-                Size = new Size(456, 20),
+                Size = new Size(568, 20),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
             };
             musicStatusPill.Controls.Add(_lblMusicLive);
 
-            // Card 2: Scene Automation, Priority & Night Auto-Dim (y=200, h=302)
-            var cardAuto = new RoundedCard { Location = new Point(0, 200), Size = new Size(rw, 302) };
+            var cardAuto = new RoundedCard { Location = new Point(0, 196), Size = new Size(rw, 294) };
             page.Controls.Add(cardAuto);
-            AddCardTitle(cardAuto, "显示优先级、游戏进程联动与夜间调光", 440, FluentIcon.Sparkle);
+            AddCardTitle(cardAuto, "显示优先级、零接触游戏联动与夜间调光", 540, FluentIcon.Sparkle);
 
-            AddFieldLabel(cardAuto, "优先级", 20, 38, 68);
-            _priorityBar = new MonoPriorityBar
-            {
-                Location = new Point(92, 35),
-                Size = new Size(404, 28),
-                BackColor = BgCard
-            };
-            _priorityBar.OrderChanged += (s, e) =>
-            {
-                if (!_updatingUi) ApplyChange(c => c.DisplayPriority = _priorityBar.OrderCsv);
-            };
+            AddFieldLabel(cardAuto, "优先级", 18, 37, 72);
+            _priorityBar = new MonoPriorityBar { Location = new Point(94, 34), Size = new Size(512, 28), BackColor = UiTheme.BgCard };
+            _priorityBar.OrderChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.DisplayPriority = _priorityBar.OrderCsv); };
             cardAuto.Controls.Add(_priorityBar);
 
-            AddFieldLabel(cardAuto, "息屏锁屏", 20, 72, 68);
-            _segLockAction = new MonoSegmented { Location = new Point(92, 69), Size = new Size(248, 28), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = BgCard };
+            AddFieldLabel(cardAuto, "息屏锁屏", 18, 70, 72);
+            _segLockAction = new MonoSegmented { Location = new Point(94, 67), Size = new Size(310, 28), Items = new[] { "无动作", "自动黑屏", "切方案" }, BackColor = UiTheme.BgCard };
             _segLockAction.SelectedIndexChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockDisplayAction = _segLockAction.SelectedIndex); };
             cardAuto.Controls.Add(_segLockAction);
 
-            _ddLockPreset = new MonoDropdown { Location = new Point(348, 69), Size = new Size(148, 28), BackColor = BgCard };
+            _ddLockPreset = new MonoDropdown { Location = new Point(414, 67), Size = new Size(192, 28), BackColor = UiTheme.BgCard };
             _ddLockPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.LockPresetName = _ddLockPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddLockPreset);
 
-            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 20, 103, 250, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
-            _ddFsPreset = new MonoDropdown { Location = new Point(280, 102), Size = new Size(216, 28), BackColor = BgCard };
+            _togFsAuto = CreateToggle(cardAuto, "游戏 / 应用全屏自动切换方案", 18, 101, 320, v => ApplyChange(c => c.FullscreenAutoSwitch = v));
+            _ddFsPreset = new MonoDropdown { Location = new Point(350, 100), Size = new Size(256, 28), BackColor = UiTheme.BgCard };
             _ddFsPreset.SelectedChanged += (s, e) => { if (!_updatingUi) ApplyChange(c => c.FullscreenPresetName = _ddFsPreset.SelectedItem); };
             cardAuto.Controls.Add(_ddFsPreset);
 
-            _togGameBlur = CreateToggle(cardAuto, "零接触监控游戏进程显示模糊封面背景（数据不变）", 20, 134, 476, v => ApplyChange(c => c.GameBlurBackdrop = v));
+            _togGameBlur = CreateToggle(cardAuto, "零接触监控游戏进程显示模糊封面背景（不注入 / 不跨进程）", 18, 132, 588, v => ApplyChange(c => c.GameBlurBackdrop = v));
 
-            AddFieldLabel(cardAuto, "背景明暗", 20, 164, 68);
-            _sldGameBgBright = new MonoSlider { Location = new Point(92, 163), Size = new Size(348, 24), Minimum = 20, Maximum = 100, BackColor = BgCard };
-            _sldGameBgBright.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblGameBgBrightVal.Text = _sldGameBgBright.Value + "%";
-                ApplyChange(c => c.GameBgBrightness = _sldGameBgBright.Value);
-            };
+            AddFieldLabel(cardAuto, "背景明暗", 18, 161, 72);
+            _sldGameBgBright = new MonoSlider { Location = new Point(94, 160), Size = new Size(452, 24), Minimum = 20, Maximum = 100, BackColor = UiTheme.BgCard };
+            _sldGameBgBright.ValueChanged += (s, e) => { if (_updatingUi) return; _lblGameBgBrightVal.Text = _sldGameBgBright.Value + "%"; ApplyChange(c => c.GameBgBrightness = _sldGameBgBright.Value); };
             cardAuto.Controls.Add(_sldGameBgBright);
-            _lblGameBgBrightVal = AddValueLabel(cardAuto, "75%", 446, 164, 50, TextPrimary);
+            _lblGameBgBrightVal = AddValueLabel(cardAuto, "75%", 552, 161, 54, true);
 
-            AddHairline(cardAuto, 20, 192, rw - 40);
+            AddHairline(cardAuto, 18, 188, rw - 36);
 
-            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 20, 201, 224, v => ApplyChange(c => c.NightDimEnabled = v));
+            _togNightDim = CreateToggle(cardAuto, "定时 / 夜间自动降亮度", 18, 197, 240, v => ApplyChange(c => c.NightDimEnabled = v));
 
             string[] hours = new string[24];
             for (int h = 0; h < 24; h++) hours[h] = h.ToString("00") + ":00";
 
-            _ddNightStart = new MonoDropdown { Location = new Point(264, 200), Size = new Size(100, 28), BackColor = BgCard };
+            _ddNightStart = new MonoDropdown { Location = new Point(350, 196), Size = new Size(110, 28), BackColor = UiTheme.BgCard };
             _ddNightStart.SetItems(hours);
             _ddNightStart.SelectedChanged += (s, e) =>
             {
                 if (_updatingUi) return;
-                int h;
-                string sel = _ddNightStart.SelectedItem ?? "";
-                if (sel.Length >= 2 && int.TryParse(sel.Substring(0, 2), out h))
-                    ApplyChange(c => c.NightStartHour = h);
+                int h; string sel = _ddNightStart.SelectedItem ?? "";
+                if (sel.Length >= 2 && int.TryParse(sel.Substring(0, 2), out h)) ApplyChange(c => c.NightStartHour = h);
             };
             cardAuto.Controls.Add(_ddNightStart);
 
             cardAuto.Controls.Add(new Label
             {
                 Text = "至",
-                ForeColor = TextDim,
-                BackColor = BgCard,
+                Tag = "L:D",
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.5f),
-                Location = new Point(366, 203),
+                Location = new Point(464, 199),
                 Size = new Size(28, 22),
                 TextAlign = ContentAlignment.MiddleCenter
             });
 
-            _ddNightEnd = new MonoDropdown { Location = new Point(396, 200), Size = new Size(100, 28), BackColor = BgCard };
+            _ddNightEnd = new MonoDropdown { Location = new Point(496, 196), Size = new Size(110, 28), BackColor = UiTheme.BgCard };
             _ddNightEnd.SetItems(hours);
             _ddNightEnd.SelectedChanged += (s, e) =>
             {
                 if (_updatingUi) return;
-                int h;
-                string sel = _ddNightEnd.SelectedItem ?? "";
-                if (sel.Length >= 2 && int.TryParse(sel.Substring(0, 2), out h))
-                    ApplyChange(c => c.NightEndHour = h);
+                int h; string sel = _ddNightEnd.SelectedItem ?? "";
+                if (sel.Length >= 2 && int.TryParse(sel.Substring(0, 2), out h)) ApplyChange(c => c.NightEndHour = h);
             };
             cardAuto.Controls.Add(_ddNightEnd);
 
-            AddFieldLabel(cardAuto, "夜间亮度", 20, 234, 68);
-            _sldNightBright = new MonoSlider { Location = new Point(92, 233), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
-            _sldNightBright.ValueChanged += (s, e) =>
-            {
-                if (_updatingUi) return;
-                _lblNightBrightVal.Text = _sldNightBright.Value + "%";
-                ApplyChange(c => c.NightBrightness = _sldNightBright.Value);
-            };
+            AddFieldLabel(cardAuto, "夜间亮度", 18, 230, 72);
+            _sldNightBright = new MonoSlider { Location = new Point(94, 229), Size = new Size(452, 24), Minimum = 0, Maximum = 100, BackColor = UiTheme.BgCard };
+            _sldNightBright.ValueChanged += (s, e) => { if (_updatingUi) return; _lblNightBrightVal.Text = _sldNightBright.Value + "%"; ApplyChange(c => c.NightBrightness = _sldNightBright.Value); };
             cardAuto.Controls.Add(_sldNightBright);
-            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 446, 234, 50, TextPrimary);
+            _lblNightBrightVal = AddValueLabel(cardAuto, "25%", 552, 230, 54, true);
 
             var autoStatusPill = new RoundedCard
             {
-                Location = new Point(20, 265),
-                Size = new Size(476, 26),
-                FillColor = BgSubtle,
-                BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl,
-                DrawElevationSheen = false
+                Location = new Point(18, 260),
+                Size = new Size(588, 24),
+                UseSubtleSurface = true,
+                Radius = UiTheme.RadiusControl
             };
             cardAuto.Controls.Add(autoStatusPill);
 
             _lblAutoStatus = new Label
             {
                 Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）",
+                Tag = "L:D",
                 Font = new Font("Microsoft YaHei UI", 7.9f),
-                ForeColor = TextDim,
-                BackColor = BgSubtle,
-                Location = new Point(10, 3),
-                Size = new Size(456, 20),
+                ForeColor = UiTheme.TextDim,
+                BackColor = UiTheme.BgSubtle,
+                Location = new Point(10, 2),
+                Size = new Size(568, 20),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
             };
             autoStatusPill.Controls.Add(_lblAutoStatus);
         }
 
+        // ==================== LIVE WINUI 3 THEME & DWM MATERIAL SWITCHING ====================
+        private void OnSystemThemeChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Color)
+                ScheduleThemeSync();
+        }
+
+        private void OnWinRtColorValuesChanged(UISettings sender, object args)
+        {
+            ScheduleThemeSync();
+        }
+
+        private void ScheduleThemeSync()
+        {
+            if (_disposing || IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (_disposing || IsDisposed) return;
+                    if (_themeSyncTimer != null) { _themeSyncTimer.Stop(); _themeSyncTimer.Start(); }
+                    else ApplyUiThemeAndBackdrop();
+                }));
+            }
+            catch { }
+        }
+
+        public void ApplyUiThemeAndBackdrop()
+        {
+            UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
+            if (IsHandleCreated)
+                UiTheme.ApplyWin11Backdrop(Handle, SidebarW, GlassTopH, 0, 0);
+
+            ForeColor = UiTheme.TextPrimary;
+            if (_contentHost != null)
+            {
+                _contentHost.BackColor = UiTheme.BgContent;
+                ApplyThemeToTree(_contentHost);
+            }
+            if (_trayMenu != null)
+            {
+                _trayMenu.BackColor = UiTheme.BgFlyout;
+                _trayMenu.ForeColor = UiTheme.TextPrimary;
+            }
+            Invalidate(true);
+        }
+
+        private static void ApplyThemeToTree(Control parent)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                var card = c as RoundedCard;
+                if (card != null)
+                {
+                    card.BackColor = card.CurrentFill;
+                    ApplyThemeToTree(card);
+                    card.Invalidate();
+                    continue;
+                }
+
+                string tag = c.Tag as string;
+                if (tag == "H")
+                {
+                    c.BackColor = UiTheme.BorderCard;
+                    continue;
+                }
+
+                if (c is Panel)
+                {
+                    c.BackColor = parent.BackColor;
+                    ApplyThemeToTree(c);
+                    c.Invalidate();
+                    continue;
+                }
+
+                var lbl = c as Label;
+                if (lbl != null)
+                {
+                    lbl.BackColor = parent.BackColor;
+                    if (tag == "L:P") lbl.ForeColor = UiTheme.TextPrimary;
+                    else if (tag == "L:S") lbl.ForeColor = UiTheme.TextSecondary;
+                    else if (tag == "L:D") lbl.ForeColor = UiTheme.TextDim;
+                    lbl.Invalidate();
+                    continue;
+                }
+
+                var dd = c as MonoDropdown;
+                if (dd != null)
+                {
+                    dd.BackColor = parent.BackColor;
+                    dd.SyncMenuTheme();
+                    dd.Invalidate();
+                    continue;
+                }
+
+                c.BackColor = parent.BackColor;
+                c.Invalidate();
+            }
+        }
+
+        // ==================== PRESET MANAGEMENT ====================
         private void RefreshPresetList()
         {
             string[] names = PresetManager.ListPresets(_appDir);
             var tiles = new List<PresetTileItem>();
             foreach (string n in names)
-            {
-                tiles.Add(new PresetTileItem
-                {
-                    Name = n,
-                    Thumb = PresetManager.LoadOrCreateThumbnail(_appDir, n)
-                });
-            }
+                tiles.Add(new PresetTileItem { Name = n, Thumb = PresetManager.LoadOrCreateThumbnail(_appDir, n) });
             _presetGallery.SetItems(tiles, _config.ActivePreset);
             if (_ddLockPreset != null) _ddLockPreset.SetItems(names);
             if (_ddFsPreset != null) _ddFsPreset.SetItems(names);
@@ -1315,10 +1853,8 @@ namespace P22Display
                         string[] rem = PresetManager.ListPresets(_appDir);
                         _config.ActivePreset = rem.Length > 0 ? rem[0] : "";
                     }
-                    if (target.Equals(_config.LockPresetName, StringComparison.OrdinalIgnoreCase))
-                        _config.LockPresetName = "";
-                    if (target.Equals(_config.FullscreenPresetName, StringComparison.OrdinalIgnoreCase))
-                        _config.FullscreenPresetName = "";
+                    if (target.Equals(_config.LockPresetName, StringComparison.OrdinalIgnoreCase)) _config.LockPresetName = "";
+                    if (target.Equals(_config.FullscreenPresetName, StringComparison.OrdinalIgnoreCase)) _config.FullscreenPresetName = "";
                     _overridePresetName = "";
                     _overridePresetCfg = null;
                     _config.Save(_configPath);
@@ -1329,40 +1865,42 @@ namespace P22Display
             }
         }
 
-        private void AddCardTitle(Control parent, string title, int width = 440, FluentIcon icon = FluentIcon.None)
+        // ==================== CONTROL HELPERS ====================
+        private static void AddCardTitle(Control parent, string title, int width = 440, FluentIcon icon = FluentIcon.None)
         {
             parent.Controls.Add(new FluentSectionHeader
             {
                 Text = title,
                 Icon = icon,
-                ForeColor = TextPrimary,
-                BackColor = BgCard,
-                Location = new Point(20, 12),
+                BackColor = parent.BackColor,
+                Location = new Point(18, 10),
                 Size = new Size(width, 22)
             });
         }
 
-        private void AddFieldLabel(Control parent, string text, int x, int y, int width = 62)
+        private static void AddFieldLabel(Control parent, string text, int x, int y, int width = 72)
         {
             parent.Controls.Add(new Label
             {
                 Text = text,
+                Tag = "L:S",
                 Font = new Font("Microsoft YaHei UI", 8.6f),
-                ForeColor = TextSecondary,
-                BackColor = BgCard,
+                ForeColor = UiTheme.TextSecondary,
+                BackColor = parent.BackColor,
                 Location = new Point(x, y),
                 Size = new Size(width, 22),
                 TextAlign = ContentAlignment.MiddleLeft
             });
         }
 
-        private Label AddValueLabel(Control parent, string text, int x, int y, int w, Color col)
+        private static Label AddValueLabel(Control parent, string text, int x, int y, int w, bool primary)
         {
             var lbl = new Label
             {
                 Text = text,
-                ForeColor = col,
-                BackColor = BgCard,
+                Tag = primary ? "L:P" : "L:S",
+                ForeColor = primary ? UiTheme.TextPrimary : UiTheme.TextSecondary,
+                BackColor = parent.BackColor,
                 Font = new Font("Bahnschrift", 10f, FontStyle.Bold),
                 Location = new Point(x, y),
                 Size = new Size(w, 22),
@@ -1372,22 +1910,22 @@ namespace P22Display
             return lbl;
         }
 
-        private void AddHairline(Control parent, int x, int y, int w)
+        private static void AddHairline(Control parent, int x, int y, int w)
         {
-            parent.Controls.Add(new Panel { Location = new Point(x, y), Size = new Size(w, 1), BackColor = BorderHair });
+            parent.Controls.Add(new Panel { Tag = "H", Location = new Point(x, y), Size = new Size(w, 1), BackColor = UiTheme.BorderCard });
         }
 
         private MonoToggle CreateToggle(Control parent, string text, int x, int y, int w, Action<bool> onChanged)
         {
-            var t = new MonoToggle { Text = text, Location = new Point(x, y), Size = new Size(w, 26), BackColor = BgCard };
+            var t = new MonoToggle { Text = text, Location = new Point(x, y), Size = new Size(w, 26), BackColor = parent.BackColor };
             t.CheckedChanged += (s, e) => { if (!_updatingUi) onChanged(t.Checked); };
             parent.Controls.Add(t);
             return t;
         }
 
-        private ColorChip CreateChip(Control parent, string text, int x, int y, Action onClick, int width = 113)
+        private static ColorChip CreateChip(Control parent, string text, int x, int y, Action onClick, int width = 141)
         {
-            var chip = new ColorChip { Text = text, Location = new Point(x, y), Size = new Size(width, 28), BackColor = BgCard };
+            var chip = new ColorChip { Text = text, Location = new Point(x, y), Size = new Size(width, 28), BackColor = parent.BackColor };
             chip.Click += (s, e) => onClick();
             parent.Controls.Add(chip);
             return chip;
@@ -1410,6 +1948,12 @@ namespace P22Display
             try
             {
                 _presetGallery.SelectedName = _config.ActivePreset;
+                if (_lblActivePresetBadge != null)
+                    _lblActivePresetBadge.Text = string.IsNullOrEmpty(_config.ActivePreset) ? "" : ("当前方案: " + _config.ActivePreset);
+
+                _segUiTheme.SelectedIndex = Math.Max(0, Math.Min(2, _config.UiThemeMode));
+                _segUiBackdrop.SelectedIndex = _config.UiBackdropType == UiTheme.BackdropMica ? 1 : (_config.UiBackdropType == UiTheme.BackdropMicaAlt ? 2 : 0);
+
                 _sldBrightness.Value = _config.Brightness;
                 _lblBrightnessVal.Text = _config.Brightness + "%";
                 _segRotation.SelectedIndex = _config.Rotation;
@@ -1436,7 +1980,7 @@ namespace P22Display
                 _chipGpu.SwatchColor = AppConfig.ParseColor(_config.GpuLabelColor, Color.FromArgb(212, 212, 216));
                 _chipTime.Invalidate(); _chipDate.Invalidate(); _chipCpu.Invalidate(); _chipGpu.Invalidate();
 
-                // Tab 1: Dial Layout
+                // Tab 1
                 for (int i = 0; i < _dialBtns.Length; i++)
                 {
                     _dialBtns[i].Selected = (_config.DialLayout == i);
@@ -1451,7 +1995,7 @@ namespace P22Display
                 _sldTempScale.Value = vs; _lblTempScaleVal.Text = vs + "%";
                 _sldTempY.Value = _config.TempOffsetY; _lblTempYVal.Text = FormatSignedPx(_config.TempOffsetY);
 
-                // Tab 2: Media & Audio
+                // Tab 2
                 if (string.IsNullOrEmpty(_config.BackgroundImage))
                     _lblBgFile.Text = "默认碳黑背景";
                 else
@@ -1485,7 +2029,7 @@ namespace P22Display
                 _chipSpectrum.SwatchColor = AppConfig.ParseColor(_config.SpectrumColor, Color.White);
                 _chipSpectrum.Invalidate();
 
-                // Tab 3: Music & Automation
+                // Tab 3
                 _togMusicAuto.Checked = _config.MusicAutoSwitch;
                 _togMusicOnlyAudio.Checked = _config.MusicOnlyAudioApps;
                 _togMusicSpin.Checked = _config.MusicSpinVinyl;
@@ -1518,7 +2062,7 @@ namespace P22Display
                 {
                     string cpuSrc = string.IsNullOrEmpty(_sensors.MatchedCpuSensor) ? "CPU未检测" : _sensors.MatchedCpuSensor;
                     string gpuSrc = string.IsNullOrEmpty(_sensors.MatchedGpuSensor) ? "GPU未检测" : _sensors.MatchedGpuSensor;
-                    _lblSensorSource.Text = cpuSrc + "  ·  " + gpuSrc;
+                    _sensorSourceText = cpuSrc + " · " + gpuSrc;
                 }
             }
             finally { _updatingUi = false; }
@@ -1526,23 +2070,7 @@ namespace P22Display
 
         private void UpdateScreenButtonVisual()
         {
-            if (_config.ScreenOn)
-            {
-                _btnScreenToggle.Text = "屏幕：开启中";
-                _btnScreenToggle.NormalBg = UiTheme.Accent;
-                _btnScreenToggle.HoverBg = UiTheme.AccentHover;
-                _btnScreenToggle.BorderColor = UiTheme.Accent;
-                _btnScreenToggle.TextColor = UiTheme.AccentText;
-            }
-            else
-            {
-                _btnScreenToggle.Text = "屏幕：已关闭";
-                _btnScreenToggle.NormalBg = UiTheme.BgControl;
-                _btnScreenToggle.HoverBg = UiTheme.BgControlHover;
-                _btnScreenToggle.BorderColor = UiTheme.BorderControl;
-                _btnScreenToggle.TextColor = TextSecondary;
-            }
-            _btnScreenToggle.Invalidate();
+            Invalidate(BtnScreenRect);
             if (_trayScreenItem != null) _trayScreenItem.Checked = _config.ScreenOn;
         }
 
@@ -1572,15 +2100,9 @@ namespace P22Display
                 if (_mediaMonitor != null)
                     _mediaMonitor.SetOnlyAudioApps(_config.MusicOnlyAudioApps);
             }
-            if (_saveTimer != null)
-            {
-                _saveTimer.Stop();
-                _saveTimer.Start();
-            }
-            else
-            {
-                FlushConfigSave();
-            }
+            if (_saveTimer != null) { _saveTimer.Stop(); _saveTimer.Start(); }
+            else FlushConfigSave();
+
             UpdateScreenButtonVisual();
             if (!_previewOnly) TriggerFramePush();
         }
@@ -1655,18 +2177,13 @@ namespace P22Display
                 dlg.Filter = "所有支持媒体|*.mp4;*.avi;*.mov;*.wmv;*.m4v;*.mkv;*.gif;*.jpg;*.jpeg;*.png;*.bmp|视频文件 (MP4/AVI/MOV)|*.mp4;*.avi;*.mov;*.wmv;*.m4v;*.mkv|图片/动图|*.gif;*.jpg;*.jpeg;*.png;*.bmp|所有文件|*.*";
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    ApplyChange(c =>
-                    {
-                        c.BackgroundImage = dlg.FileName;
-                        c.BgZoom = 1.0f;
-                        c.BgOffsetX = 0f;
-                        c.BgOffsetY = 0f;
-                    });
+                    ApplyChange(c => { c.BackgroundImage = dlg.FileName; c.BgZoom = 1.0f; c.BgOffsetX = 0f; c.BgOffsetY = 0f; });
                     SyncUiFromConfig();
                 }
             }
         }
 
+        // ==================== DISPLAY WORKER & USB ENGINE ====================
         private AppConfig ResolveEffectiveConfigLocked(DateTime now, DateTime utcNow, out bool effScreenOn, out int effBrightness, out bool forceMusic, out Bitmap activeGameBg, out string autoNote)
         {
             AppConfig eff = _config;
@@ -1676,7 +2193,6 @@ namespace P22Display
             activeGameBg = null;
             autoNote = "";
 
-            // 1. Lock Screen / Display Off rule (highest system-level priority)
             bool lockedOrOff = _automation.IsSessionLocked || _automation.IsDisplayOff;
             if (lockedOrOff)
             {
@@ -1688,28 +2204,20 @@ namespace P22Display
                 else if (_config.LockDisplayAction == 2 && !string.IsNullOrEmpty(_config.LockPresetName))
                 {
                     var p = GetCachedOverridePreset(_config.LockPresetName);
-                    if (p != null)
-                    {
-                        eff = p;
-                        effBrightness = p.Brightness;
-                        autoNote = "锁屏切换方案: " + _config.LockPresetName;
-                    }
+                    if (p != null) { eff = p; effBrightness = p.Brightness; autoNote = "锁屏切换方案: " + _config.LockPresetName; }
                 }
             }
-            // 2. Fullscreen Game / App preset override rule (also stays locked while game process runs!)
             else if (_config.FullscreenAutoSwitch && (_automation.IsFullscreenActive || _automation.IsGameRunning) && !string.IsNullOrEmpty(_config.FullscreenPresetName))
             {
                 var p = GetCachedOverridePreset(_config.FullscreenPresetName);
                 if (p != null)
                 {
-                    eff = p;
-                    effBrightness = p.Brightness;
+                    eff = p; effBrightness = p.Brightness;
                     string srcApp = _automation.IsGameRunning ? _automation.ActiveGameName : _automation.FullscreenAppName;
                     autoNote = "游戏/全屏联动 (" + (string.IsNullOrEmpty(srcApp) ? "全屏" : srcApp) + ") -> " + _config.FullscreenPresetName;
                 }
             }
 
-            // 3. Night auto-dimming rule
             if (effScreenOn && _config.NightDimEnabled && AutomationEngine.IsNightPeriod(now, _config.NightStartHour, _config.NightEndHour))
             {
                 if (effBrightness > _config.NightBrightness)
@@ -1721,13 +2229,10 @@ namespace P22Display
                 }
             }
 
-            // 4. User-configurable 3-layer display priority: music / game / default
             bool musicAvailable = effScreenOn && _mediaMonitor != null &&
                                   _mediaMonitor.ShouldDisplayMusicMode(_config.MusicAutoSwitch, _config.MusicPauseGraceSec, utcNow);
             bool gameAvailable = effScreenOn && _config.GameBlurBackdrop && _automation.IsGameRunning;
-
-            if (!gameAvailable)
-                _gameBackdrop.Clear();
+            if (!gameAvailable) _gameBackdrop.Clear();
 
             if (effScreenOn && eff.DialLayout != 5)
             {
@@ -1740,8 +2245,7 @@ namespace P22Display
                         if (musicAvailable)
                         {
                             forceMusic = true;
-                            if (string.IsNullOrEmpty(autoNote))
-                                autoNote = "音乐模式生效中（按优先级）";
+                            if (string.IsNullOrEmpty(autoNote)) autoNote = "音乐模式生效中（按优先级）";
                             break;
                         }
                     }
@@ -1759,11 +2263,7 @@ namespace P22Display
                             }
                         }
                     }
-                    else // "default"
-                    {
-                        // Default/custom background wins over any lower-ranked layer
-                        break;
-                    }
+                    else break;
                 }
             }
 
@@ -1782,18 +2282,12 @@ namespace P22Display
 
         private int EffectiveIntervalMs(AppConfig eff, bool forceMusic, bool musicPlaying, bool inTransition)
         {
-            if (inTransition)
-                return 33; // ~30 FPS silky cross-fade transition
-            if (eff.AudioSpectrumEnabled && _audioSpectrum != null && (_audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy))
-                return 36; // ~28 FPS smooth audio spectrum
-            if ((forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying)
-                return 36; // ~28 FPS smooth vinyl rotation
-            if (_renderer.IsVideo)
-                return Math.Max(32, 1000 / Math.Max(10, Math.Min(30, eff.VideoFps)));
-            if (_renderer.IsAnimatedMedia)
-                return Math.Max(34, (int)(75f / Math.Max(0.5f, eff.MediaSpeed)));
-            if (forceMusic || eff.DialLayout == 5)
-                return 250;
+            if (inTransition) return 33;
+            if (eff.AudioSpectrumEnabled && _audioSpectrum != null && (_audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy)) return 36;
+            if ((forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying) return 36;
+            if (_renderer.IsVideo) return Math.Max(32, 1000 / Math.Max(10, Math.Min(30, eff.VideoFps)));
+            if (_renderer.IsAnimatedMedia) return Math.Max(34, (int)(75f / Math.Max(0.5f, eff.MediaSpeed)));
+            if (forceMusic || eff.DialLayout == 5) return 250;
             return eff.RefreshMs;
         }
 
@@ -1808,14 +2302,8 @@ namespace P22Display
             while (!_disposing)
             {
                 int waitMs = 500;
-                try
-                {
-                    waitMs = PushOneFrame();
-                }
-                catch (Exception ex)
-                {
-                    if (!_disposing) WriteDiagLog("Worker Error: " + ex.Message);
-                }
+                try { waitMs = PushOneFrame(); }
+                catch (Exception ex) { if (!_disposing) WriteDiagLog("Worker Error: " + ex.Message); }
 
                 if (_disposing) break;
                 if (waitMs < 28) waitMs = 28;
@@ -1850,11 +2338,7 @@ namespace P22Display
                     Interlocked.Exchange(ref _lastFsPollMs, monoMs);
                     if (_config.FullscreenAutoSwitch || _config.GameBlurBackdrop)
                         _automation.PollFullscreen(_config.GameBlurBackdrop || _config.FullscreenAutoSwitch);
-                    else
-                    {
-                        _automation.IsFullscreenActive = false;
-                        _automation.ClearGameState();
-                    }
+                    else { _automation.IsFullscreenActive = false; _automation.ClearGameState(); }
                 }
 
                 mediaSnap = _mediaMonitor != null ? _mediaMonitor.GetSnapshot() : null;
@@ -1864,7 +2348,6 @@ namespace P22Display
                 {
                     if (_disposing) return 500;
 
-                    // Proactively reset stale WinUSB handle after Windows Sleep/Hibernate resume
                     if (_automation.ResumeReconnectPending)
                     {
                         _automation.ResumeReconnectPending = false;
@@ -1874,9 +2357,7 @@ namespace P22Display
                         WriteDiagLog("System resumed from sleep: refreshing USB connection");
                     }
 
-                    if ((!_sensors.HwInfoReady || !_sensors.NvmlReady) &&
-                        _sensorRetryCount < 6 &&
-                        (monoMs - _lastSensorRetryMs) >= 10000)
+                    if ((!_sensors.HwInfoReady || !_sensors.NvmlReady) && _sensorRetryCount < 6 && (monoMs - _lastSensorRetryMs) >= 10000)
                     {
                         _lastSensorRetryMs = monoMs;
                         _sensorRetryCount++;
@@ -1902,7 +2383,6 @@ namespace P22Display
                     }
                     data = _lastData;
 
-                    // Advance vinyl rotation angle smoothly (only in Classic Vinyl style 0!)
                     bool spinningVinyl = effScreenOn && (forceMusic || eff.DialLayout == 5) && eff.MusicStyle == 0 && eff.MusicSpinVinyl && musicPlaying;
                     long dtVinylMs = monoMs - _lastVinylTickMs;
                     _lastVinylTickMs = monoMs;
@@ -1919,7 +2399,6 @@ namespace P22Display
                         spectrumMoving = _audioSpectrum.IsActive || _audioSpectrum.HasVisibleEnergy;
                     }
 
-                    // Throttled USB reconnect (1.5s backoff when unplugged, instant on WM_DEVICECHANGE hotplug)
                     if (!_usb.IsConnected && (monoMs - Interlocked.Read(ref _lastUsbConnectAttemptMs)) >= 1500)
                     {
                         Interlocked.Exchange(ref _lastUsbConnectAttemptMs, monoMs);
@@ -1934,7 +2413,6 @@ namespace P22Display
                     int gameBgRev = activeGameBg != null ? _gameBackdrop.Revision : 0;
                     int coverRev = (forceMusic || eff.DialLayout == 5) && mediaSnap != null ? mediaSnap.CoverRevision : 0;
 
-                    // Detect major scene switches and trigger a silky 320ms cross-fade transition
                     string sceneKey = eff.DialLayout + "|" + forceMusic + "|" + eff.MusicStyle + "|" + eff.ActivePreset + "|" +
                                       gameBgRev + "|" + coverRev + "|" + (eff.BackgroundImage ?? "");
                     if (effScreenOn && !string.IsNullOrEmpty(_lastSceneKey) && sceneKey != _lastSceneKey && _renderer.HasLastFrame)
@@ -1946,13 +2424,11 @@ namespace P22Display
 
                     long transElapsed = monoMs - _transitionStartMs;
                     float transitionProgress = (transElapsed >= 0 && transElapsed < TransitionDurationMs)
-                        ? ((float)transElapsed / TransitionDurationMs)
-                        : 1f;
+                        ? ((float)transElapsed / TransitionDurationMs) : 1f;
                     bool inTransition = effScreenOn && transitionProgress < 0.995f;
 
                     nextWaitMs = effScreenOn ? EffectiveIntervalMs(eff, forceMusic, musicPlaying, inTransition) : 500;
 
-                    // Dirty-frame check for static screens (zero GDI/JPEG overhead + monotonic 1.0s USB keep-alive)
                     int cInt = data.CpuTemp.HasValue ? (int)Math.Round(data.CpuTemp.Value) : -999;
                     int gInt = data.GpuTemp.HasValue ? (int)Math.Round(data.GpuTemp.Value) : -999;
                     int cuInt = data.CpuUsage.HasValue ? (int)Math.Round(data.CpuUsage.Value) : -1;
@@ -1961,8 +2437,7 @@ namespace P22Display
                     int shiftStep = eff.AntiBurnIn ? FrameRenderer.GetPixelShiftStep(now) : 0;
                     string timeKey = eff.ShowSeconds ? now.ToString("HHmmss") : now.ToString("HHmm");
                     string mediaKey = (forceMusic || eff.DialLayout == 5) && mediaSnap != null
-                        ? (mediaSnap.Title + "|" + mediaSnap.CoverRevision + "|" + (int)mediaSnap.GetInterpolatedPositionSec(utcNow) + "|" + mediaSnap.IsPlaying)
-                        : "";
+                        ? (mediaSnap.Title + "|" + mediaSnap.CoverRevision + "|" + (int)mediaSnap.GetInterpolatedPositionSec(utcNow) + "|" + mediaSnap.IsPlaying) : "";
                     string frameKey = _configRev + "|" + eff.ActivePreset + "|" + eff.DialLayout + "|" + forceMusic + "|" + gameBgRev + "|" +
                                       shiftStep + "|" + (inTransition ? "T" : "S") + "|" + timeKey + "|" + now.Day + "|" + cInt + "|" + gInt + "|" + cuInt + "|" + guInt + "|" + rmInt + "|" +
                                       (effScreenOn ? effBrightness : 0) + "|" + eff.SleepMode + "|" + mediaKey;
@@ -1974,17 +2449,8 @@ namespace P22Display
 
                     if (isStaticUnchanged)
                     {
-                        if (!needHeartbeat)
-                        {
-                            didSkip = true;
-                            sendOk = true;
-                        }
-                        else if (_usb.CanResendLastFrame && _usb.ResendLastFrame())
-                        {
-                            _lastUsbPushMs = monoMs;
-                            didSkip = true;
-                            sendOk = true;
-                        }
+                        if (!needHeartbeat) { didSkip = true; sendOk = true; }
+                        else if (_usb.CanResendLastFrame && _usb.ResendLastFrame()) { _lastUsbPushMs = monoMs; didSkip = true; sendOk = true; }
                     }
 
                     if (!didSkip)
@@ -2002,8 +2468,7 @@ namespace P22Display
                             canvas = _renderer.RenderIntoCanvas(now, data, mediaSnap, null, null, null, specPtr, bassLevel, _vinylAngleDeg, forceMusic, true, activeGameBg, true, transitionProgress);
                         }
 
-                        if (wantPreview && canvas != null)
-                            uiPreviewBmp = new Bitmap(canvas);
+                        if (wantPreview && canvas != null) uiPreviewBmp = new Bitmap(canvas);
 
                         if (connected && canvas != null)
                         {
@@ -2011,11 +2476,7 @@ namespace P22Display
                             int jpgLen;
                             byte[] jpgBuf = _renderer.EncodeJpegToBuffer(canvas, out jpgLen, dynamicFrame);
                             sendOk = _usb.SendFrame(jpgBuf, jpgLen, effScreenOn ? effBrightness : 0, eff.SleepMode);
-                            if (sendOk)
-                            {
-                                _lastFrameKey = frameKey;
-                                _lastUsbPushMs = monoMs;
-                            }
+                            if (sendOk) { _lastFrameKey = frameKey; _lastUsbPushMs = monoMs; }
                             else if ((monoMs - _lastUsbErrLogMs) >= 10000)
                             {
                                 _lastUsbErrLogMs = monoMs;
@@ -2032,7 +2493,6 @@ namespace P22Display
                     return nextWaitMs;
                 }
 
-                // Atomic single-slot handoff: never queues multiple 875KB preview Bitmaps if UI is busy
                 if (uiPreviewBmp != null)
                 {
                     lock (_previewLock)
@@ -2051,65 +2511,46 @@ namespace P22Display
                         {
                             Interlocked.Exchange(ref _uiUpdateQueued, 0);
                             Bitmap latestBmp = null;
-                            lock (_previewLock)
-                            {
-                                latestBmp = _pendingPreviewBmp;
-                                _pendingPreviewBmp = null;
-                            }
+                            lock (_previewLock) { latestBmp = _pendingPreviewBmp; _pendingPreviewBmp = null; }
 
-                            if (IsDisposed || _disposing)
-                            {
-                                if (latestBmp != null) latestBmp.Dispose();
-                                return;
-                            }
+                            if (IsDisposed || _disposing) { if (latestBmp != null) latestBmp.Dispose(); return; }
 
-                            if (latestBmp != null)
-                            {
-                                _preview.SetFrame(latestBmp, effScreenOn, effBrightness);
-                                _previewHasFrame = true;
-                            }
+                            if (latestBmp != null) { SetPreviewFrame(latestBmp, effScreenOn, effBrightness); _previewHasFrame = true; }
 
                             string cpuStr = data.CpuTemp.HasValue ? Math.Round(data.CpuTemp.Value).ToString("0") + "°C" : "--°C";
                             string gpuStr = data.GpuTemp.HasValue ? Math.Round(data.GpuTemp.Value).ToString("0") + "°C" : "--°C";
-                            _lblLiveTemps.Text = string.Format("CPU {0}   ·   GPU {1}", cpuStr, gpuStr);
+                            _liveTempsText = string.Format("CPU {0}  ·  GPU {1}", cpuStr, gpuStr);
 
-                            if (!string.IsNullOrEmpty(autoNote))
-                                _lblAutoStatus.Text = "●  当前触发: " + autoNote;
-                            else
-                                _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
+                            if (!string.IsNullOrEmpty(autoNote)) _lblAutoStatus.Text = "●  当前触发: " + autoNote;
+                            else _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
 
                             if (mediaSnap != null && mediaSnap.HasSession && !string.IsNullOrEmpty(mediaSnap.Title))
                             {
-                                string st = mediaSnap.IsPlaying ? "♫  播放中: " : "❚❚  已暂停: ";
+                                string st = mediaSnap.IsPlaying ? "播放中: " : "已暂停: ";
                                 string art = string.IsNullOrEmpty(mediaSnap.Artist) ? "" : (" — " + mediaSnap.Artist);
                                 _lblMusicLive.Text = st + mediaSnap.Title + art + (string.IsNullOrEmpty(mediaSnap.SourceApp) ? "" : (" [" + mediaSnap.SourceApp + "]"));
                             }
-                            else
-                            {
-                                _lblMusicLive.Text = "♫  等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
-                            }
+                            else _lblMusicLive.Text = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
 
                             if (connected && sendOk)
                             {
-                                _lblConnStatus.Text = "●  已连接 MPG CORELIQUID P22";
-                                _lblConnStatus.ForeColor = StatusOk;
+                                _connStatusText = "已连接 MPG CORELIQUID P22";
+                                _connStatusOk = true;
                                 string trayTxt = string.Format("已连接 P22 | CPU {0} | GPU {1}", cpuStr, gpuStr);
                                 _trayStatusItem.Text = trayTxt;
                                 _trayIcon.Text = trayTxt.Length > 60 ? trayTxt.Substring(0, 60) : trayTxt;
                             }
                             else
                             {
-                                _lblConnStatus.Text = "●  " + (string.IsNullOrEmpty(usbErr) ? "未连接 P22 设备" : usbErr);
-                                _lblConnStatus.ForeColor = StatusErr;
+                                _connStatusText = string.IsNullOrEmpty(usbErr) ? "未连接 P22 设备" : usbErr;
+                                _connStatusOk = false;
                                 _trayStatusItem.Text = usbErr;
                                 _trayIcon.Text = "P22 未连接";
                             }
+                            Invalidate(TelemetryRect);
                         }));
                     }
-                    catch
-                    {
-                        Interlocked.Exchange(ref _uiUpdateQueued, 0);
-                    }
+                    catch { Interlocked.Exchange(ref _uiUpdateQueued, 0); }
                 }
             }
             catch (Exception ex)
@@ -2123,18 +2564,9 @@ namespace P22Display
 
         private static float ClampF(float v, float min, float max) { return v < min ? min : (v > max ? max : v); }
         private static string FormatSignedPx(int v) { return (v > 0 ? "+" : "") + v + "px"; }
+        private void UpdateUiVisibilityFlag() { _uiVisible = Visible && WindowState != FormWindowState.Minimized; }
 
-        private void UpdateUiVisibilityFlag()
-        {
-            _uiVisible = Visible && WindowState != FormWindowState.Minimized;
-        }
-
-        protected override void OnVisibleChanged(EventArgs e)
-        {
-            base.OnVisibleChanged(e);
-            UpdateUiVisibilityFlag();
-        }
-
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); UpdateUiVisibilityFlag(); }
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
@@ -2144,11 +2576,7 @@ namespace P22Display
 
         protected override void SetVisibleCore(bool value)
         {
-            if (!_allowVisible && value && !IsHandleCreated)
-            {
-                CreateHandle();
-                value = false;
-            }
+            if (!_allowVisible && value && !IsHandleCreated) { CreateHandle(); value = false; }
             base.SetVisibleCore(value);
         }
 
@@ -2173,6 +2601,52 @@ namespace P22Display
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_NCLBUTTONDBLCLK)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_NCACTIVATE)
+            {
+                // Passing lParam = -1 lets DWM receive activation state (enabling live wallpaper-tinted Mica / Mica Alt)
+                // while forbidding DefWindowProc from painting a classic 32px caption bar over our glass titlebar!
+                m.LParam = new IntPtr(-1);
+                base.WndProc(ref m);
+                InvalidateGlassRegion();
+                return;
+            }
+            if (m.Msg == WM_NCPAINT)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_ERASEBKGND)
+            {
+                m.Result = (IntPtr)1;
+                return;
+            }
+            if (m.Msg == WM_NCHITTEST)
+            {
+                int lParam = m.LParam.ToInt32();
+                Point pt = PointToClient(new Point((short)(lParam & 0xFFFF), (short)((lParam >> 16) & 0xFFFF)));
+                if (pt.Y >= 0 && pt.Y < TitleBarH && !BtnMinRect.Contains(pt) && !BtnCloseRect.Contains(pt))
+                {
+                    m.Result = (IntPtr)HTCAPTION;
+                    return;
+                }
+                m.Result = (IntPtr)HTCLIENT;
+                return;
+            }
+            if (m.Msg == WM_SETTINGCHANGE || m.Msg == WM_THEMECHANGED || m.Msg == WM_SYSCOLORCHANGE ||
+                m.Msg == WM_DWMCOMPOSITIONCHANGED || m.Msg == WM_DWMCOLORIZATIONCOLORCHANGED)
+            {
+                ScheduleThemeSync();
+            }
             if (m.Msg == WM_ENDSESSION && m.WParam != IntPtr.Zero)
             {
                 PerformGracefulShutdownBlackout();
@@ -2206,10 +2680,7 @@ namespace P22Display
             TriggerFramePush();
         }
 
-        private void OnSystemSessionEnding(object sender, SessionEndingEventArgs e)
-        {
-            PerformGracefulShutdownBlackout();
-        }
+        private void OnSystemSessionEnding(object sender, SessionEndingEventArgs e) { PerformGracefulShutdownBlackout(); }
 
         private void PerformGracefulShutdownBlackout()
         {
@@ -2221,10 +2692,7 @@ namespace P22Display
                 _forceExit = true;
                 _disposing = true;
                 try { _wakeEvent.Set(); } catch { }
-                if (_workerThread != null && _workerThread.IsAlive)
-                {
-                    try { _workerThread.Join(400); } catch { }
-                }
+                if (_workerThread != null && _workerThread.IsAlive) { try { _workerThread.Join(400); } catch { } }
                 FlushConfigSave();
 
                 lock (_lock)
@@ -2266,22 +2734,12 @@ namespace P22Display
         {
             if (!_config.AutoStartInitialized)
             {
-                if (!IsAutoStartEnabled())
-                {
-                    CreateAutoStartTaskXml();
-                    WriteDiagLog("AutoStart enabled by default on first run");
-                }
-                else
-                {
-                    UpgradeAutoStartTaskIfNeeded();
-                }
+                if (!IsAutoStartEnabled()) { CreateAutoStartTaskXml(); WriteDiagLog("AutoStart enabled by default on first run"); }
+                else UpgradeAutoStartTaskIfNeeded();
                 _config.AutoStartInitialized = true;
                 _config.Save(_configPath);
             }
-            else
-            {
-                UpgradeAutoStartTaskIfNeeded();
-            }
+            else UpgradeAutoStartTaskIfNeeded();
         }
 
         private void UpgradeAutoStartTaskIfNeeded()
@@ -2290,10 +2748,7 @@ namespace P22Display
             {
                 var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN \"" + TaskName + "\" /XML")
                 {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = Encoding.UTF8
+                    CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
                 };
                 using (var p = Process.Start(psi))
                 {
@@ -2373,17 +2828,10 @@ namespace P22Display
             try
             {
                 File.WriteAllText(tmpXml, xml, Encoding.Unicode);
-                var psi = new ProcessStartInfo("schtasks.exe", "/Create /TN \"" + TaskName + "\" /XML \"" + tmpXml + "\" /F")
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false
-                };
+                var psi = new ProcessStartInfo("schtasks.exe", "/Create /TN \"" + TaskName + "\" /XML \"" + tmpXml + "\" /F") { CreateNoWindow = true, UseShellExecute = false };
                 using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
             }
-            finally
-            {
-                try { if (File.Exists(tmpXml)) File.Delete(tmpXml); } catch { }
-            }
+            finally { try { if (File.Exists(tmpXml)) File.Delete(tmpXml); } catch { } }
         }
 
         private void SetAutoStart(bool enable)
@@ -2393,11 +2841,7 @@ namespace P22Display
                 if (enable) CreateAutoStartTaskXml();
                 else
                 {
-                    var psi = new ProcessStartInfo("schtasks.exe", "/Delete /TN \"" + TaskName + "\" /F")
-                    {
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
+                    var psi = new ProcessStartInfo("schtasks.exe", "/Delete /TN \"" + TaskName + "\" /F") { CreateNoWindow = true, UseShellExecute = false };
                     using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
                 }
             }
@@ -2464,20 +2908,26 @@ namespace P22Display
                 if (!_previewOnly)
                 {
                     try { SystemEvents.SessionEnding -= OnSystemSessionEnding; } catch { }
+                    try { SystemEvents.UserPreferenceChanged -= OnSystemThemeChanged; } catch { }
+                    if (_uiSettings != null)
+                    {
+                        try { _uiSettings.ColorValuesChanged -= OnWinRtColorValuesChanged; } catch { }
+                        _uiSettings = null;
+                    }
                 }
                 FlushConfigSave();
                 _disposing = true;
                 try { _wakeEvent.Set(); } catch { }
-                if (_workerThread != null && _workerThread.IsAlive)
-                {
-                    try { _workerThread.Join(1500); } catch { }
-                }
+                if (_workerThread != null && _workerThread.IsAlive) { try { _workerThread.Join(1500); } catch { } }
                 try { _wakeEvent.Dispose(); } catch { }
+                if (_themeSyncTimer != null) { _themeSyncTimer.Stop(); _themeSyncTimer.Dispose(); _themeSyncTimer = null; }
                 if (_saveTimer != null) { _saveTimer.Stop(); _saveTimer.Dispose(); _saveTimer = null; }
                 lock (_previewLock)
                 {
                     if (_pendingPreviewBmp != null) { _pendingPreviewBmp.Dispose(); _pendingPreviewBmp = null; }
                 }
+                if (_previewFrame != null) { _previewFrame.Dispose(); _previewFrame = null; }
+                ReleaseGlassDib();
                 if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Icon = null; _trayIcon.Dispose(); }
                 if (_trayMenu != null) _trayMenu.Dispose();
                 Icon = null;

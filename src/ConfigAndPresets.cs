@@ -52,6 +52,8 @@ namespace P22Display
         public string GpuLabelColor = "#D4D4D8";
         public bool DynamicTempColor = true;
         public bool AntiBurnIn = true;
+        public int UiThemeMode = 0;         // 0=跟随系统, 1=深色, 2=浅色
+        public int UiBackdropType = 3;      // 2=Mica, 4=MicaAlt, 3=Acrylic(毛玻璃)
         public string BackgroundImage = "";
         public float BackgroundDim = 0.40f;
         public string CpuSensorMatch = "CPU (Tctl/Tdie)";
@@ -153,6 +155,11 @@ namespace P22Display
                         case "gpulabelcolor": if (!string.IsNullOrEmpty(val)) GpuLabelColor = val; break;
                         case "dynamictempcolor": DynamicTempColor = ParseBool(val, true); break;
                         case "antiburnin": AntiBurnIn = ParseBool(val, true); break;
+                        case "uithememode": UiThemeMode = Clamp(ParseInt(val, 0), 0, 2); break;
+                        case "uibackdroptype":
+                            int bd = ParseInt(val, 3);
+                            UiBackdropType = (bd == 2 || bd == 3 || bd == 4) ? bd : 3;
+                            break;
                         case "backgroundimage": BackgroundImage = val; break;
                         case "backgrounddim": BackgroundDim = ClampFloat(ParseFloat(val, 0.40f), 0f, 0.9f); break;
                         case "cpusensormatch": if (!string.IsNullOrEmpty(val)) CpuSensorMatch = val; break;
@@ -229,6 +236,8 @@ namespace P22Display
             sb.AppendLine("GpuLabelColor=" + GpuLabelColor);
             sb.AppendLine("DynamicTempColor=" + (DynamicTempColor ? "true" : "false"));
             sb.AppendLine("AntiBurnIn=" + (AntiBurnIn ? "true" : "false"));
+            sb.AppendLine("UiThemeMode=" + UiThemeMode);
+            sb.AppendLine("UiBackdropType=" + UiBackdropType);
             sb.AppendLine("BackgroundImage=" + (BackgroundImage ?? ""));
             sb.AppendLine("BackgroundDim=" + BackgroundDim.ToString("0.00", CultureInfo.InvariantCulture));
             sb.AppendLine("CpuSensorMatch=" + CpuSensorMatch);

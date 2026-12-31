@@ -30,9 +30,12 @@ Write-Output "[1/4] Building P22Display.exe..."
     /win32icon:"$root\app.ico" `
     /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     /r:"$fxDir\System.Runtime.dll" `
+    /r:"$fxDir\System.Runtime.WindowsRuntime.dll" `
+    /r:"$fxDir\System.Runtime.InteropServices.WindowsRuntime.dll" `
     /r:"$winMdDir\Windows.Foundation.winmd" `
     /r:"$winMdDir\Windows.Media.winmd" `
     /r:"$winMdDir\Windows.Storage.winmd" `
+    /r:"$winMdDir\Windows.UI.winmd" `
     /out:"$stage\P22Display.exe" $srcFiles
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -63,6 +66,11 @@ $setupExe = Join-Path $dist 'P22Display_Setup.exe'
     /win32icon:"$root\app.ico" `
     /resource:"$payloadZip,payload.zip" `
     /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll `
+    /r:"$fxDir\System.Runtime.dll" `
+    /r:"$fxDir\System.Runtime.WindowsRuntime.dll" `
+    /r:"$fxDir\System.Runtime.InteropServices.WindowsRuntime.dll" `
+    /r:"$winMdDir\Windows.Foundation.winmd" `
+    /r:"$winMdDir\Windows.UI.winmd" `
     /out:"$setupExe" "$inst\Setup.cs"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

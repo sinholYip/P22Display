@@ -10,9 +10,12 @@ $srcFiles = Get-ChildItem (Join-Path $dir 'src') -Filter '*.cs' | ForEach-Object
     /win32icon:"$dir\app.ico" `
     /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     /r:"$fxDir\System.Runtime.dll" `
+    /r:"$fxDir\System.Runtime.WindowsRuntime.dll" `
+    /r:"$fxDir\System.Runtime.InteropServices.WindowsRuntime.dll" `
     /r:"$winMdDir\Windows.Foundation.winmd" `
     /r:"$winMdDir\Windows.Media.winmd" `
     /r:"$winMdDir\Windows.Storage.winmd" `
+    /r:"$winMdDir\Windows.UI.winmd" `
     /out:"$dir\P22Display.exe" $srcFiles
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

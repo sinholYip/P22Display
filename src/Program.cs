@@ -73,9 +73,12 @@ namespace P22Display
             int previewTab = 0;
             int? previewLayout = null;
             int? previewMusicStyle = null;
+            int? previewTheme = null;
+            int? previewBackdrop = null;
             bool previewMusic = false;
             bool previewSpectrum = false;
             bool previewGameBlur = false;
+            bool previewLiveScreen = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -88,9 +91,24 @@ namespace P22Display
                 else if (a == "--preview-tab" && i + 1 < args.Length) int.TryParse(args[++i], out previewTab);
                 else if (a == "--preview-layout" && i + 1 < args.Length) { int l; if (int.TryParse(args[++i], out l)) previewLayout = l; }
                 else if (a == "--preview-music-style" && i + 1 < args.Length) { int ms; if (int.TryParse(args[++i], out ms)) previewMusicStyle = ms; }
+                else if (a == "--preview-theme" && i + 1 < args.Length)
+                {
+                    string tv = args[++i].ToLowerInvariant();
+                    if (tv == "dark" || tv == "1") previewTheme = 1;
+                    else if (tv == "light" || tv == "2") previewTheme = 2;
+                    else previewTheme = 0;
+                }
+                else if (a == "--preview-backdrop" && i + 1 < args.Length)
+                {
+                    string bv = args[++i].ToLowerInvariant();
+                    if (bv == "mica" || bv == "2") previewBackdrop = 2;
+                    else if (bv == "micaalt" || bv == "4") previewBackdrop = 4;
+                    else previewBackdrop = 3;
+                }
                 else if (a == "--preview-music") previewMusic = true;
                 else if (a == "--preview-spectrum") previewSpectrum = true;
                 else if (a == "--preview-game-blur") previewGameBlur = true;
+                else if (a == "--preview-live") previewLiveScreen = true;
             }
 
             if (uninstallCleanup)
@@ -116,19 +134,39 @@ namespace P22Display
             if (guiPreviewOut != null)
             {
                 if (!string.IsNullOrEmpty(testVideoPath)) config.BackgroundImage = testVideoPath;
+                if (previewTheme.HasValue) config.UiThemeMode = previewTheme.Value;
+                if (previewBackdrop.HasValue) config.UiBackdropType = previewBackdrop.Value;
+
                 using (var form = new MainForm(dataDir, configPath, config, false, true))
                 {
                     form.StartPosition = FormStartPosition.Manual;
-                    form.Location = new Point(-2400, -2400);
+                    form.Location = previewLiveScreen ? new Point(120, 80) : new Point(-2400, -2400);
+                    if (previewLiveScreen) form.TopMost = true;
                     form.Show();
+                    if (previewLiveScreen) { form.Activate(); form.BringToFront(); }
                     form.SelectTabForPreview(previewTab);
                     form.RenderSamplePreviewForScreenshot(previewLayout, previewMusicStyle, previewMusic, previewSpectrum, previewGameBlur);
                     Application.DoEvents();
                     form.Refresh();
-                    using (var bmp = new Bitmap(form.Width, form.Height))
+                    if (previewLiveScreen)
                     {
-                        form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
-                        bmp.Save(guiPreviewOut, ImageFormat.Png);
+                        Thread.Sleep(320);
+                        Application.DoEvents();
+                        var b = form.Bounds;
+                        using (var bmp = new Bitmap(b.Width + 24, b.Height + 24, PixelFormat.Format32bppArgb))
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.CopyFromScreen(b.X - 12, b.Y - 12, 0, 0, bmp.Size);
+                            bmp.Save(guiPreviewOut, ImageFormat.Png);
+                        }
+                    }
+                    else
+                    {
+                        using (var bmp = new Bitmap(form.Width, form.Height))
+                        {
+                            form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            bmp.Save(guiPreviewOut, ImageFormat.Png);
+                        }
                     }
                     form.Close();
                 }
