@@ -19,7 +19,6 @@ namespace P22Display
         private const int WM_DEVICECHANGE = 0x0219;
         private const int WM_ENDSESSION = 0x0016;
         private const int TransitionDurationMs = 320;
-        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
 
         private static readonly Color BgWindow = UiTheme.BgWindow;
@@ -181,13 +180,23 @@ namespace P22Display
             RefreshPresetList();
             SyncUiFromConfig();
 
+            _appIcon = CreateAppIcon();
+            Icon = _appIcon;
+
             if (!previewOnly)
             {
                 SystemEvents.SessionEnding += OnSystemSessionEnding;
                 _saveTimer = new System.Windows.Forms.Timer { Interval = 350 };
                 _saveTimer.Tick += (s, e) => FlushConfigSave();
 
-                _trayMenu = new ContextMenuStrip();
+                _trayMenu = new ContextMenuStrip
+                {
+                    Renderer = new MonoMenuRenderer(),
+                    ShowImageMargin = false,
+                    BackColor = UiTheme.BgFlyout,
+                    ForeColor = UiTheme.TextPrimary,
+                    Font = new Font("Microsoft YaHei UI", 9f)
+                };
                 _trayStatusItem = new ToolStripMenuItem("正在连接 P22...") { Enabled = false };
                 _trayMenu.Items.Add(_trayStatusItem);
                 _trayMenu.Items.Add(new ToolStripSeparator());
@@ -200,7 +209,6 @@ namespace P22Display
                 _trayMenu.Items.Add(new ToolStripSeparator());
                 _trayMenu.Items.Add(new ToolStripMenuItem("完全退出", null, (s, e) => ExitApplication()));
 
-                _appIcon = CreateAppIcon();
                 _trayIcon = new NotifyIcon
                 {
                     Icon = _appIcon,
@@ -209,7 +217,6 @@ namespace P22Display
                     Visible = true
                 };
                 _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
-                Icon = _appIcon;
 
                 _uiVisible = !startMinimized;
                 _workerThread = new Thread(WorkerLoop)
@@ -411,14 +418,14 @@ namespace P22Display
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); DwmSetWindowAttribute(Handle, 19, ref dark, 4); } catch { }
+            UiTheme.ApplyWin11WindowChrome(Handle);
             if (!_previewOnly)
                 _automation.AttachWindow(Handle);
         }
 
         private void InitializeWindow()
         {
-            Text = "P22 Display v2.1.0 — 同屏控制面板";
+            Text = "P22 Display v2.2.0 — Windows 11 同屏控制面板";
             ClientSize = new Size(920, 742);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -486,7 +493,8 @@ namespace P22Display
                 Size = new Size(304, 104),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl
+                Radius = UiTheme.RadiusControl,
+                DrawElevationSheen = false
             };
             leftCard.Controls.Add(statCard);
 
@@ -530,9 +538,10 @@ namespace P22Display
             _btnScreenToggle = new MonoButton
             {
                 Text = "屏幕：开启中",
+                Icon = FluentIcon.Power,
                 Location = new Point(24, 480),
                 Size = new Size(146, 44),
-                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
                 BackColor = BgCard
             };
             _btnScreenToggle.Click += (s, e) => ToggleScreen();
@@ -541,9 +550,10 @@ namespace P22Display
             var btnQuickRot = new MonoButton
             {
                 Text = "旋转 90°",
+                Icon = FluentIcon.Rotate,
                 Location = new Point(182, 480),
                 Size = new Size(146, 44),
-                Font = new Font("Microsoft YaHei UI", 9.5f),
+                Font = new Font("Microsoft YaHei UI", 9.2f),
                 BackColor = BgCard
             };
             btnQuickRot.Click += (s, e) =>
@@ -560,8 +570,10 @@ namespace P22Display
             _tabBar = new MonoSegmented
             {
                 Location = new Point(rx, 18),
-                Size = new Size(rw, 34),
+                Size = new Size(rw, 36),
+                IsNavBar = true,
                 Items = new[] { "基础显示", "表盘排版", "背景与音频", "音乐与联动" },
+                Icons = new[] { FluentIcon.Display, FluentIcon.Dial, FluentIcon.Media, FluentIcon.Music },
                 Font = new Font("Microsoft YaHei UI", 8.8f),
                 BackColor = BgWindow
             };
@@ -590,15 +602,13 @@ namespace P22Display
             var cardGallery = new RoundedCard { Location = new Point(18, 578), Size = new Size(884, 146) };
             Controls.Add(cardGallery);
 
-            cardGallery.Controls.Add(new Label
+            cardGallery.Controls.Add(new FluentSectionHeader
             {
                 Text = "方案库",
-                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                BackColor = BgCard,
+                Icon = FluentIcon.Gallery,
                 Location = new Point(20, 11),
-                Size = new Size(64, 22),
-                TextAlign = ContentAlignment.MiddleLeft
+                Size = new Size(80, 22),
+                BackColor = BgCard
             });
 
             cardGallery.Controls.Add(new Label
@@ -607,16 +617,17 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 8f),
                 ForeColor = TextDim,
                 BackColor = BgCard,
-                Location = new Point(84, 12),
+                Location = new Point(104, 12),
                 Size = new Size(560, 20),
                 TextAlign = ContentAlignment.MiddleLeft
             });
 
             var btnSavePreset = new MonoButton
             {
-                Text = "+ 保存当前方案",
-                Location = new Point(752, 9),
-                Size = new Size(112, 26),
+                Text = "保存当前方案",
+                Icon = FluentIcon.Save,
+                Location = new Point(748, 9),
+                Size = new Size(116, 26),
                 NormalBg = UiTheme.Accent,
                 HoverBg = UiTheme.AccentHover,
                 BorderColor = UiTheme.Accent,
@@ -652,7 +663,7 @@ namespace P22Display
             // Card 1: Display Controls (y=0, h=146)
             var cardDisp = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 146) };
             page.Controls.Add(cardDisp);
-            AddCardTitle(cardDisp, "显示控制");
+            AddCardTitle(cardDisp, "显示控制", 440, FluentIcon.Display);
 
             AddFieldLabel(cardDisp, "亮度", 20, 41, 68);
             _sldBrightness = new MonoSlider { Location = new Point(92, 40), Size = new Size(348, 24), Minimum = 0, Maximum = 100, BackColor = BgCard };
@@ -683,7 +694,7 @@ namespace P22Display
             // Card 2: Elements & Colors (y=158, h=218)
             var cardStyle = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 218) };
             page.Controls.Add(cardStyle);
-            AddCardTitle(cardStyle, "画面元素与配色");
+            AddCardTitle(cardStyle, "画面元素与配色", 440, FluentIcon.Palette);
 
             _togShowDate = CreateToggle(cardStyle, "显示日期与星期", 20, 40, 228, v => ApplyChange(c => c.ShowDate = v));
             _togShowSeconds = CreateToggle(cardStyle, "显示秒数 (HH:mm:ss)", 268, 40, 228, v => ApplyChange(c => c.ShowSeconds = v));
@@ -716,27 +727,28 @@ namespace P22Display
             // Card 3: System (y=388, h=114)
             var cardSys = new RoundedCard { Location = new Point(0, 388), Size = new Size(rw, 114) };
             page.Controls.Add(cardSys);
-            AddCardTitle(cardSys, "系统与运行（关机自动优雅息屏）");
+            AddCardTitle(cardSys, "系统与运行（关机自动优雅息屏）", 440, FluentIcon.Settings);
 
             _togAutoStart = CreateToggle(cardSys, "开机静默自启", 20, 40, 146, v => SetAutoStart(v));
             _togMinToTray = CreateToggle(cardSys, "关闭最小化托盘", 176, 40, 156, v => ApplyChange(c => c.MinimizeToTray = v));
             _togAntiBurnIn = CreateToggle(cardSys, "防残影微偏移", 342, 40, 154, v => ApplyChange(c => c.AntiBurnIn = v));
 
-            var btnCfg = new MonoButton { Text = "打开配置", Location = new Point(20, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnCfg = new MonoButton { Text = "打开配置", Icon = FluentIcon.Document, Location = new Point(20, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnCfg.Click += (s, e) => { try { Process.Start("notepad.exe", _configPath); } catch { } };
             cardSys.Controls.Add(btnCfg);
 
-            var btnOpenDir = new MonoButton { Text = "方案目录", Location = new Point(141, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnOpenDir = new MonoButton { Text = "方案目录", Icon = FluentIcon.Folder, Location = new Point(141, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnOpenDir.Click += (s, e) => { try { Process.Start("explorer.exe", PresetManager.GetPresetsDir(_appDir)); } catch { } };
             cardSys.Controls.Add(btnOpenDir);
 
-            var btnHide = new MonoButton { Text = "隐藏到托盘", Location = new Point(262, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
+            var btnHide = new MonoButton { Text = "隐藏托盘", Icon = FluentIcon.Hide, Location = new Point(262, 74), Size = new Size(113, 28), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = BgCard };
             btnHide.Click += (s, e) => Hide();
             cardSys.Controls.Add(btnHide);
 
             var btnExit = new MonoButton
             {
                 Text = "完全退出",
+                Icon = FluentIcon.Exit,
                 Location = new Point(383, 74),
                 Size = new Size(113, 28),
                 NormalBg = UiTheme.DangerBg,
@@ -756,7 +768,7 @@ namespace P22Display
             // Card 1: Dial Layout Selector (y=0, h=146)
             var cardDials = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 146) };
             page.Controls.Add(cardDials);
-            AddCardTitle(cardDials, "表盘布局模板（6 套风格即时切换）");
+            AddCardTitle(cardDials, "表盘布局模板（6 套风格即时切换）", 440, FluentIcon.Dial);
 
             _dialBtns = new MonoButton[6];
             int btnW = 152, btnH = 40, gapX = 10, gapY = 10;
@@ -785,13 +797,14 @@ namespace P22Display
             // Card 2: Custom Font Scale & Element Position (y=158, h=220)
             var cardPos = new RoundedCard { Location = new Point(0, 158), Size = new Size(rw, 220) };
             page.Controls.Add(cardPos);
-            AddCardTitle(cardPos, "自定义字号与元素位置", 360);
+            AddCardTitle(cardPos, "自定义字号与元素位置", 360, FluentIcon.Sliders);
 
             var btnResetPos = new MonoButton
             {
                 Text = "重置默认",
-                Location = new Point(416, 10),
-                Size = new Size(80, 26),
+                Icon = FluentIcon.Reset,
+                Location = new Point(406, 10),
+                Size = new Size(90, 26),
                 Font = new Font("Microsoft YaHei UI", 8.2f),
                 BackColor = BgCard
             };
@@ -850,7 +863,7 @@ namespace P22Display
             // Card 3: Dial Info Card (y=390, h=112)
             var cardInfo = new RoundedCard { Location = new Point(0, 390), Size = new Size(rw, 112) };
             page.Controls.Add(cardInfo);
-            AddCardTitle(cardInfo, "当前表盘说明");
+            AddCardTitle(cardInfo, "当前表盘说明", 440, FluentIcon.Info);
 
             _lblDialDesc = new Label
             {
@@ -882,28 +895,29 @@ namespace P22Display
             // Card 1: Background & Playback Control (y=0, h=284)
             var cardBg = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 284) };
             page.Controls.Add(cardBg);
-            AddCardTitle(cardBg, "动态背景与裁剪控制（JPG / PNG / GIF / MP4）");
+            AddCardTitle(cardBg, "动态背景与裁剪控制（JPG / PNG / GIF / MP4）", 460, FluentIcon.Media);
 
             var btnPickBg = new MonoButton
             {
                 Text = "选择图片 / GIF / MP4",
+                Icon = FluentIcon.Image,
                 Location = new Point(20, 38),
-                Size = new Size(156, 28),
+                Size = new Size(166, 28),
                 NormalBg = UiTheme.Accent,
                 HoverBg = UiTheme.AccentHover,
                 BorderColor = UiTheme.Accent,
                 TextColor = UiTheme.AccentText,
-                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold),
                 BackColor = BgCard
             };
             btnPickBg.Click += (s, e) => ChooseBackground();
             cardBg.Controls.Add(btnPickBg);
 
-            var btnClearBg = new MonoButton { Text = "默认背景", Location = new Point(184, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnClearBg = new MonoButton { Text = "默认背景", Icon = FluentIcon.Wallpaper, Location = new Point(194, 38), Size = new Size(86, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
             btnClearBg.Click += (s, e) => { ApplyChange(c => c.BackgroundImage = ""); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnClearBg);
 
-            var btnResetCrop = new MonoButton { Text = "重置裁剪", Location = new Point(266, 38), Size = new Size(74, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
+            var btnResetCrop = new MonoButton { Text = "重置裁剪", Icon = FluentIcon.Reset, Location = new Point(288, 38), Size = new Size(86, 28), Font = new Font("Microsoft YaHei UI", 8.2f), BackColor = BgCard };
             btnResetCrop.Click += (s, e) => { ApplyChange(c => { c.BgZoom = 1f; c.BgOffsetX = 0f; c.BgOffsetY = 0f; }); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnResetCrop);
 
@@ -913,8 +927,8 @@ namespace P22Display
                 ForeColor = TextDim,
                 BackColor = BgCard,
                 Font = new Font("Microsoft YaHei UI", 8.2f),
-                Location = new Point(348, 41),
-                Size = new Size(148, 22),
+                Location = new Point(380, 41),
+                Size = new Size(116, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
             };
@@ -1000,7 +1014,7 @@ namespace P22Display
             // Card 2: Audio Spectrum / Visualizer (y=296, h=206)
             var cardAudio = new RoundedCard { Location = new Point(0, 296), Size = new Size(rw, 206) };
             page.Controls.Add(cardAudio);
-            AddCardTitle(cardAudio, "实时音频频谱与律动（WASAPI 系统音频捕获）");
+            AddCardTitle(cardAudio, "实时音频频谱与律动（WASAPI 系统音频捕获）", 460, FluentIcon.Audio);
 
             _togSpectrum = CreateToggle(cardAudio, "开启实时音频频谱 / 律动效果", 20, 42, 280, v => ApplyChange(c => c.AudioSpectrumEnabled = v));
             _chipSpectrum = CreateChip(cardAudio, "频谱颜色", 383, 41, () => PickColor(c => c.SpectrumColor, (c, h) => c.SpectrumColor = h), 113);
@@ -1041,7 +1055,7 @@ namespace P22Display
             // Card 1: SMTC Music Mode (y=0, h=190)
             var cardMusic = new RoundedCard { Location = new Point(0, 0), Size = new Size(rw, 190) };
             page.Controls.Add(cardMusic);
-            AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）");
+            AddCardTitle(cardMusic, "音乐播放联动（黑胶唱片 / 专辑封面 · SMTC）", 460, FluentIcon.Music);
 
             _togMusicAuto = CreateToggle(cardMusic, "播放音乐自动切换黑胶模式", 20, 34, 228, v => ApplyChange(c => c.MusicAutoSwitch = v));
             _togMusicOnlyAudio = CreateToggle(cardMusic, "排除本地视频播放器", 268, 34, 228, v => ApplyChange(c => c.MusicOnlyAudioApps = v));
@@ -1070,7 +1084,8 @@ namespace P22Display
                 Size = new Size(476, 25),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl
+                Radius = UiTheme.RadiusControl,
+                DrawElevationSheen = false
             };
             cardMusic.Controls.Add(musicStatusPill);
 
@@ -1090,7 +1105,7 @@ namespace P22Display
             // Card 2: Scene Automation, Priority & Night Auto-Dim (y=200, h=302)
             var cardAuto = new RoundedCard { Location = new Point(0, 200), Size = new Size(rw, 302) };
             page.Controls.Add(cardAuto);
-            AddCardTitle(cardAuto, "显示优先级、游戏进程联动与夜间调光", 400);
+            AddCardTitle(cardAuto, "显示优先级、游戏进程联动与夜间调光", 440, FluentIcon.Sparkle);
 
             AddFieldLabel(cardAuto, "优先级", 20, 38, 68);
             _priorityBar = new MonoPriorityBar
@@ -1191,7 +1206,8 @@ namespace P22Display
                 Size = new Size(476, 26),
                 FillColor = BgSubtle,
                 BorderColor = BorderHair,
-                Radius = UiTheme.RadiusControl
+                Radius = UiTheme.RadiusControl,
+                DrawElevationSheen = false
             };
             cardAuto.Controls.Add(autoStatusPill);
 
@@ -1313,12 +1329,12 @@ namespace P22Display
             }
         }
 
-        private void AddCardTitle(Control parent, string title, int width = 440)
+        private void AddCardTitle(Control parent, string title, int width = 440, FluentIcon icon = FluentIcon.None)
         {
-            parent.Controls.Add(new Label
+            parent.Controls.Add(new FluentSectionHeader
             {
                 Text = title,
-                Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold),
+                Icon = icon,
                 ForeColor = TextPrimary,
                 BackColor = BgCard,
                 Location = new Point(20, 12),
@@ -2418,9 +2434,16 @@ namespace P22Display
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
-                using (var bg = new SolidBrush(Color.FromArgb(16, 16, 18))) g.FillEllipse(bg, 2, 2, 28, 28);
-                using (var pen = new Pen(Color.FromArgb(244, 244, 245), 2.2f)) g.DrawEllipse(pen, 3, 3, 26, 26);
-                using (var font = new Font("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var sq = UiUtil.RoundedRect(1, 1, 30, 30, 7.5f))
+                using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(52, 57, 68), Color.FromArgb(26, 29, 36), 135f))
+                using (var rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f))
+                {
+                    g.FillPath(bg, sq);
+                    g.DrawPath(rim, sq);
+                }
+                using (var accentPen = new Pen(UiTheme.Accent, 2.2f))
+                    g.DrawEllipse(accentPen, 5, 5, 22, 22);
+                using (var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var brush = new SolidBrush(Color.White))
                     g.DrawString("P22", font, brush, new RectangleF(0, 1, 32, 30), UiUtil.SfCenter);
 

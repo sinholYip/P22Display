@@ -16,8 +16,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("P22 Display 安装程序")]
 [assembly: AssemblyDescription("MSI MPG CORELIQUID P22 同屏显示工具安装向导")]
 [assembly: AssemblyProduct("P22 Display Setup")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyFileVersion("2.2.0.0")]
 
 namespace P22Setup
 {
@@ -79,7 +79,7 @@ namespace P22Setup
     static class InstallerEngine
     {
         public const string AppName = "P22 Display";
-        public const string AppVersion = "2.1.0.0";
+        public const string AppVersion = "2.2.0.0";
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const string RegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P22Display";
 
@@ -295,7 +295,7 @@ namespace P22Setup
         }
     }
 
-    // ==================== MONOCHROME SETUP WIZARD UI ====================
+    // ==================== WINDOWS 11 FLUENT SETUP WIZARD UI ====================
 
     static class DrawUtil
     {
@@ -314,28 +314,115 @@ namespace P22Setup
             p.CloseFigure();
             return p;
         }
+
+        public static void DrawTopSpecular(Graphics g, float x, float y, float w, float r, Color col)
+        {
+            if (w <= r * 2f + 2f) return;
+            using (var pen = new Pen(col, 1f))
+                g.DrawLine(pen, x + r, y + 0.6f, x + w - r, y + 0.6f);
+        }
     }
 
     static class SetupTheme
     {
-        public const int RadiusCard = 12;
-        public const int RadiusControl = 8;
+        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-        public static readonly Color BgWindow = Color.FromArgb(12, 12, 13);
-        public static readonly Color BgCard = Color.FromArgb(22, 22, 24);
-        public static readonly Color BgSubtle = Color.FromArgb(28, 28, 32);
-        public static readonly Color BgControl = Color.FromArgb(34, 34, 39);
-        public static readonly Color BgControlHover = Color.FromArgb(46, 46, 53);
-        public static readonly Color BgControlPressed = Color.FromArgb(54, 54, 62);
-        public static readonly Color BorderCard = Color.FromArgb(40, 40, 45);
-        public static readonly Color BorderControl = Color.FromArgb(56, 56, 64);
-        public static readonly Color BorderControlHover = Color.FromArgb(82, 82, 94);
-        public static readonly Color Accent = Color.FromArgb(244, 244, 245);
-        public static readonly Color AccentHover = Color.FromArgb(222, 222, 228);
-        public static readonly Color AccentText = Color.FromArgb(14, 14, 16);
-        public static readonly Color TextPrimary = Color.FromArgb(244, 244, 245);
-        public static readonly Color TextSecondary = Color.FromArgb(164, 164, 174);
-        public static readonly Color TextDim = Color.FromArgb(115, 115, 126);
+        public const int RadiusCard = 8;
+        public const int RadiusControl = 6;
+
+        public static readonly Color BgWindow = Color.FromArgb(32, 32, 32);
+        public static readonly Color BgCard = Color.FromArgb(43, 43, 43);
+        public static readonly Color BgSubtle = Color.FromArgb(36, 36, 36);
+        public static readonly Color BgControl = Color.FromArgb(50, 50, 50);
+        public static readonly Color BgControlHover = Color.FromArgb(60, 60, 60);
+        public static readonly Color BgControlPressed = Color.FromArgb(42, 42, 42);
+        public static readonly Color BorderCard = Color.FromArgb(56, 56, 56);
+        public static readonly Color BorderControl = Color.FromArgb(66, 66, 66);
+        public static readonly Color BorderControlHover = Color.FromArgb(82, 82, 82);
+        public static readonly Color SpecularTop = Color.FromArgb(26, 255, 255, 255);
+        public static readonly Color SpecularCard = Color.FromArgb(14, 255, 255, 255);
+
+        public static readonly Color Accent;
+        public static readonly Color AccentHover;
+        public static readonly Color AccentPressed;
+        public static readonly Color AccentText = Color.FromArgb(6, 19, 26);
+
+        public static readonly Color TextPrimary = Color.FromArgb(255, 255, 255);
+        public static readonly Color TextSecondary = Color.FromArgb(196, 196, 200);
+        public static readonly Color TextDim = Color.FromArgb(146, 146, 152);
+
+        static SetupTheme()
+        {
+            Accent = ResolveWin11Accent();
+            AccentHover = ShiftL(Accent, 0.06);
+            AccentPressed = ShiftL(Accent, -0.07);
+        }
+
+        private static Color ResolveWin11Accent()
+        {
+            Color fallback = Color.FromArgb(96, 205, 255);
+            try
+            {
+                using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM"))
+                {
+                    if (rk == null) return fallback;
+                    object raw = rk.GetValue("AccentColor");
+                    if (raw == null) return fallback;
+                    uint abgr = unchecked((uint)Convert.ToInt32(raw));
+                    double h, s, l;
+                    RgbToHsl((abgr & 0xFF) / 255.0, ((abgr >> 8) & 0xFF) / 255.0, ((abgr >> 16) & 0xFF) / 255.0, out h, out s, out l);
+                    if (s < 0.14) return fallback;
+                    s = Math.Max(0.62, Math.Min(0.95, s * 1.05));
+                    l = Math.Max(0.64, Math.Min(0.74, l < 0.56 ? 0.68 : l));
+                    return HslToRgb(h, s, l);
+                }
+            }
+            catch { return fallback; }
+        }
+
+        private static Color ShiftL(Color c, double d)
+        {
+            double h, s, l;
+            RgbToHsl(c.R / 255.0, c.G / 255.0, c.B / 255.0, out h, out s, out l);
+            return HslToRgb(h, s, Math.Max(0.15, Math.Min(0.92, l + d)));
+        }
+
+        private static void RgbToHsl(double r, double g, double b, out double h, out double s, out double l)
+        {
+            double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b)), d = mx - mn;
+            l = (mx + mn) * 0.5;
+            if (d < 0.0001) { h = 0; s = 0; return; }
+            s = d / (1.0 - Math.Abs(2.0 * l - 1.0));
+            if (mx == r) h = ((g - b) / d + (g < b ? 6.0 : 0.0)) * 60.0;
+            else if (mx == g) h = ((b - r) / d + 2.0) * 60.0;
+            else h = ((r - g) / d + 4.0) * 60.0;
+        }
+
+        private static Color HslToRgb(double h, double s, double l)
+        {
+            double c = (1.0 - Math.Abs(2.0 * l - 1.0)) * s;
+            double x = c * (1.0 - Math.Abs((h / 60.0) % 2.0 - 1.0));
+            double m = l - c * 0.5;
+            double r = 0, g = 0, b = 0;
+            if (h < 60) { r = c; g = x; }
+            else if (h < 120) { r = x; g = c; }
+            else if (h < 180) { g = c; b = x; }
+            else if (h < 240) { g = x; b = c; }
+            else if (h < 300) { r = x; b = c; }
+            else { r = c; b = x; }
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, (int)Math.Round((r + m) * 255.0))),
+                Math.Max(0, Math.Min(255, (int)Math.Round((g + m) * 255.0))),
+                Math.Max(0, Math.Min(255, (int)Math.Round((b + m) * 255.0))));
+        }
+
+        public static void ApplyWin11Chrome(IntPtr hwnd)
+        {
+            try { int dark = 1; DwmSetWindowAttribute(hwnd, 20, ref dark, 4); DwmSetWindowAttribute(hwnd, 19, ref dark, 4); } catch { }
+            try { int round = 2; DwmSetWindowAttribute(hwnd, 33, ref round, 4); } catch { }
+            try { int cap = 0x00202020; DwmSetWindowAttribute(hwnd, 35, ref cap, 4); int bd = 0x003D3D3D; DwmSetWindowAttribute(hwnd, 34, ref bd, 4); } catch { }
+            try { int mica = 2; DwmSetWindowAttribute(hwnd, 38, ref mica, 4); } catch { }
+        }
     }
 
     sealed class MonoCard : Panel
@@ -343,6 +430,8 @@ namespace P22Setup
         public Color FillColor = SetupTheme.BgCard;
         public Color BorderColor = SetupTheme.BorderCard;
         public int Radius = SetupTheme.RadiusCard;
+        public bool BottomFocusBar;
+        public bool InputFocused;
 
         public MonoCard() { DoubleBuffered = true; BackColor = SetupTheme.BgWindow; }
         protected override void OnPaint(PaintEventArgs e)
@@ -353,6 +442,18 @@ namespace P22Setup
             using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
             using (var fill = new SolidBrush(FillColor))
             using (var pen = new Pen(BorderColor, 1f)) { e.Graphics.FillPath(fill, p); e.Graphics.DrawPath(pen, p); }
+
+            if (BottomFocusBar)
+            {
+                float pad = Radius * 0.65f;
+                float lh = InputFocused ? 2f : 1f;
+                using (var b = new SolidBrush(InputFocused ? SetupTheme.Accent : Color.FromArgb(148, 148, 154)))
+                    e.Graphics.FillRectangle(b, pad, Height - lh - 0.5f, Width - pad * 2f, lh);
+            }
+            else
+            {
+                DrawUtil.DrawTopSpecular(e.Graphics, 0.5f, 0.5f, Width - 1.5f, Radius, SetupTheme.SpecularCard);
+            }
         }
     }
 
@@ -364,6 +465,7 @@ namespace P22Setup
         public Color HoverBorderCol = SetupTheme.BorderControlHover;
         public Color TextCol = SetupTheme.TextPrimary;
         public int Radius = SetupTheme.RadiusControl;
+        public int IconType; // 0=none, 1=folder, 2=download
         private bool _hover, _down;
         public MonoBtn() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 9f); }
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -372,23 +474,67 @@ namespace P22Setup
         protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            Color bg = !Enabled ? SetupTheme.BgSubtle : (_down ? (NormalBg == SetupTheme.Accent ? SetupTheme.AccentHover : SetupTheme.BgControlPressed) : (_hover ? HoverBg : NormalBg));
-            Color bd = !Enabled ? SetupTheme.BorderCard : (_hover && BorderCol == SetupTheme.BorderControl ? HoverBorderCol : BorderCol);
-            Color tc = !Enabled ? SetupTheme.TextDim : TextCol;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            bool isAccent = (NormalBg == SetupTheme.Accent);
+            Color bg = !Enabled ? SetupTheme.BgSubtle : (isAccent ? (_down ? SetupTheme.AccentPressed : (_hover ? SetupTheme.AccentHover : SetupTheme.Accent)) : (_down ? SetupTheme.BgControlPressed : (_hover ? HoverBg : NormalBg)));
+            Color bd = !Enabled ? SetupTheme.BorderCard : (isAccent ? bg : (_hover && BorderCol == SetupTheme.BorderControl ? HoverBorderCol : BorderCol));
+            Color tc = !Enabled ? SetupTheme.TextDim : (isAccent ? SetupTheme.AccentText : (_down ? SetupTheme.TextSecondary : TextCol));
             using (var p = DrawUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
             using (var f = new SolidBrush(bg))
-            using (var pen = new Pen(bd, 1f)) { e.Graphics.FillPath(f, p); e.Graphics.DrawPath(pen, p); }
-            using (var tb = new SolidBrush(tc)) e.Graphics.DrawString(Text, Font, tb, new RectangleF(0, 0, Width, Height), DrawUtil.SfCenter);
+            using (var pen = new Pen(bd, 1f)) { g.FillPath(f, p); g.DrawPath(pen, p); }
+            if (Enabled && !_down)
+                DrawUtil.DrawTopSpecular(g, 0.5f, 0.5f, Width - 1.5f, Radius, isAccent ? Color.FromArgb(65, 255, 255, 255) : SetupTheme.SpecularTop);
+
+            using (var tb = new SolidBrush(tc))
+            {
+                if (IconType == 0)
+                {
+                    g.DrawString(Text, Font, tb, new RectangleF(0, 0, Width, Height), DrawUtil.SfCenter);
+                }
+                else
+                {
+                    float isz = 13.5f, gap = 6f;
+                    SizeF tsz = g.MeasureString(Text, Font, Width, StringFormat.GenericTypographic);
+                    float sx = Math.Max(8f, (Width - (isz + gap + tsz.Width)) * 0.5f);
+                    float sy = (Height - isz) * 0.5f;
+                    DrawMiniIcon(g, IconType, sx, sy, isz, tc);
+                    g.DrawString(Text, Font, tb, new RectangleF(sx + isz + gap - 1f, 0, Width - (sx + isz + gap) + 2f, Height), DrawUtil.SfNear);
+                }
+            }
+        }
+
+        private static void DrawMiniIcon(Graphics g, int type, float x, float y, float sz, Color col)
+        {
+            GraphicsState st = g.Save();
+            g.TranslateTransform(x, y);
+            g.ScaleTransform(sz / 16f, sz / 16f);
+            using (var pen = new Pen(col, 1.5f))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                if (type == 1) // Folder
+                {
+                    g.DrawLines(pen, new[] { new PointF(1.8f, 4.2f), new PointF(1.8f, 12.6f), new PointF(14.2f, 12.6f), new PointF(14.2f, 5.2f), new PointF(7.6f, 5.2f), new PointF(6.1f, 3.4f), new PointF(2.6f, 3.4f), new PointF(1.8f, 4.2f) });
+                }
+                else if (type == 2) // Download / Install
+                {
+                    g.DrawLine(pen, 8f, 2.2f, 8f, 10.6f);
+                    g.DrawLines(pen, new[] { new PointF(4.8f, 7.8f), new PointF(8f, 11f), new PointF(11.2f, 7.8f) });
+                    g.DrawLine(pen, 2.6f, 13.6f, 13.4f, 13.6f);
+                }
+            }
+            g.Restore(st);
         }
     }
 
     sealed class MonoToggle : Control
     {
-        private bool _checked = true;
+        private bool _checked = true, _hover;
         public bool Checked { get { return _checked; } set { _checked = value; Invalidate(); } }
         public MonoToggle() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 9f); Height = 26; }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (Enabled && e.Button == MouseButtons.Left) { _checked = !_checked; Invalidate(); }
@@ -399,12 +545,24 @@ namespace P22Setup
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            float pw = 36f, ph = 20f, py = (Height - ph) * 0.5f;
-            using (var pill = DrawUtil.RoundedRect(0, py, pw, ph, ph * 0.5f))
-            using (var fill = new SolidBrush(_checked ? Color.FromArgb(244, 244, 245) : Color.FromArgb(46, 46, 52))) g.FillPath(fill, pill);
-            float kd = 14f, kx = _checked ? (pw - kd - 3f) : 3f, ky = py + 3f;
-            using (var kb = new SolidBrush(_checked ? Color.FromArgb(16, 16, 18) : Color.FromArgb(150, 150, 158))) g.FillEllipse(kb, kx, ky, kd, kd);
-            using (var tb = new SolidBrush(_checked ? Color.FromArgb(244, 244, 245) : Color.FromArgb(156, 156, 166)))
+            float pw = 40f, ph = 20f, py = (Height - ph) * 0.5f;
+            if (_checked)
+            {
+                using (var pill = DrawUtil.RoundedRect(0.5f, py, pw - 1f, ph, ph * 0.5f))
+                using (var fill = new SolidBrush(_hover ? SetupTheme.AccentHover : SetupTheme.Accent)) g.FillPath(fill, pill);
+                float kd = _hover ? 13f : 12f;
+                using (var kb = new SolidBrush(SetupTheme.AccentText)) g.FillEllipse(kb, pw - kd - 4f, py + (ph - kd) * 0.5f, kd, kd);
+            }
+            else
+            {
+                using (var pill = DrawUtil.RoundedRect(0.5f, py + 0.5f, pw - 1.5f, ph - 1f, (ph - 1f) * 0.5f))
+                using (var fill = new SolidBrush(Color.FromArgb(36, 36, 38)))
+                using (var pen = new Pen(_hover ? Color.FromArgb(182, 182, 186) : Color.FromArgb(146, 146, 152), 1.2f))
+                { g.FillPath(fill, pill); g.DrawPath(pen, pill); }
+                float kd = _hover ? 13f : 12f;
+                using (var kb = new SolidBrush(Color.FromArgb(204, 204, 210))) g.FillEllipse(kb, 4f, py + (ph - kd) * 0.5f, kd, kd);
+            }
+            using (var tb = new SolidBrush(_checked ? SetupTheme.TextPrimary : SetupTheme.TextSecondary))
                 g.DrawString(Text, Font, tb, new RectangleF(pw + 10f, 0, Width - pw - 10f, Height), DrawUtil.SfNear);
         }
     }
@@ -413,41 +571,50 @@ namespace P22Setup
     {
         private int _val;
         public int Value { get { return _val; } set { _val = Math.Max(0, Math.Min(100, value)); Invalidate(); } }
-        public MonoProgress() { DoubleBuffered = true; Height = 8; }
+        public MonoProgress() { DoubleBuffered = true; Height = 6; }
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var bg = DrawUtil.RoundedRect(0, 0, Width - 1f, Height - 1f, Height * 0.5f))
-            using (var b = new SolidBrush(Color.FromArgb(42, 42, 48))) e.Graphics.FillPath(b, bg);
+            float th = 3f, ty = (Height - th) * 0.5f;
+            using (var bg = DrawUtil.RoundedRect(0, ty, Width - 1f, th, th * 0.5f))
+            using (var b = new SolidBrush(Color.FromArgb(74, 74, 78))) e.Graphics.FillPath(b, bg);
             if (_val > 0)
             {
-                float fw = Math.Max(Height, (Width - 1f) * _val / 100f);
-                using (var fg = DrawUtil.RoundedRect(0, 0, fw, Height - 1f, Height * 0.5f))
-                using (var b = new SolidBrush(Color.FromArgb(244, 244, 245))) e.Graphics.FillPath(b, fg);
+                float fw = Math.Max(6f, (Width - 1f) * _val / 100f);
+                using (var fg = DrawUtil.RoundedRect(0, 0.5f, fw, Height - 1f, (Height - 1f) * 0.5f))
+                using (var b = new SolidBrush(SetupTheme.Accent)) e.Graphics.FillPath(b, fg);
             }
         }
     }
 
     sealed class LogoBadge : Control
     {
-        public LogoBadge() { DoubleBuffered = true; Size = new Size(46, 46); }
+        public LogoBadge() { DoubleBuffered = true; Size = new Size(48, 48); }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            using (var bg = new SolidBrush(Color.FromArgb(16, 16, 18))) g.FillEllipse(bg, 2, 2, 42, 42);
-            using (var pen = new Pen(Color.FromArgb(244, 244, 245), 2.4f)) g.DrawEllipse(pen, 3, 3, 40, 40);
-            using (var f = new Font("Bahnschrift", 15f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var sq = DrawUtil.RoundedRect(1.5f, 1.5f, 45f, 45f, 11f))
+            using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 48, 48), Color.FromArgb(54, 60, 72), Color.FromArgb(26, 29, 36), 135f))
+            using (var rim = new Pen(Color.FromArgb(78, 255, 255, 255), 1.1f))
+            {
+                g.FillPath(bg, sq);
+                g.DrawPath(rim, sq);
+            }
+            using (var inner = new SolidBrush(Color.FromArgb(16, 18, 22)))
+                g.FillEllipse(inner, 8, 8, 32, 32);
+            using (var ringGrad = new LinearGradientBrush(new Rectangle(6, 6, 36, 36), SetupTheme.Accent, Color.FromArgb(59, 130, 246), 135f))
+            using (var ringPen = new Pen(ringGrad, 2.5f))
+                g.DrawEllipse(ringPen, 7.5f, 7.5f, 33f, 33f);
+            using (var f = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var tb = new SolidBrush(Color.White))
-                g.DrawString("P22", f, tb, new RectangleF(0, 1, 46, 45), DrawUtil.SfCenter);
+                g.DrawString("P22", f, tb, new RectangleF(0, 1, 48, 47), DrawUtil.SfCenter);
         }
     }
 
     sealed class SetupForm : Form
     {
-        [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
         private readonly TextBox _txtDir;
         private readonly MonoBtn _btnBrowse;
         private readonly MonoToggle _togAutoStart;
@@ -468,13 +635,13 @@ namespace P22Setup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(12, 12, 13);
-            ForeColor = Color.FromArgb(244, 244, 245);
+            BackColor = SetupTheme.BgWindow;
+            ForeColor = SetupTheme.TextPrimary;
             Font = new Font("Microsoft YaHei UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             // Header
-            var badge = new LogoBadge { Location = new Point(22, 22), BackColor = BackColor };
+            var badge = new LogoBadge { Location = new Point(22, 20), BackColor = BackColor };
             Controls.Add(badge);
 
             Controls.Add(new Label
@@ -482,16 +649,16 @@ namespace P22Setup
                 Text = "P22 Display",
                 Font = new Font("Segoe UI", 16f, FontStyle.Bold),
                 ForeColor = SetupTheme.TextPrimary,
-                Location = new Point(80, 20),
+                Location = new Point(82, 19),
                 Size = new Size(300, 28)
             });
 
             Controls.Add(new Label
             {
-                Text = "v2.1.0  ·  MPG CORELIQUID P22 多表盘 / 音频频谱 / 黑胶取色 / 零接触联动",
-                Font = new Font("Microsoft YaHei UI", 8.5f),
+                Text = "v2.2.0  ·  Windows 11 Fluent 风格 / 音频频谱 / 黑胶取色 / 零接触联动",
+                Font = new Font("Microsoft YaHei UI", 8.4f),
                 ForeColor = SetupTheme.TextDim,
-                Location = new Point(82, 50),
+                Location = new Point(83, 49),
                 Size = new Size(436, 20)
             });
 
@@ -512,10 +679,11 @@ namespace P22Setup
             var dirWrap = new MonoCard
             {
                 Location = new Point(20, 40),
-                Size = new Size(370, 30),
+                Size = new Size(364, 30),
                 FillColor = SetupTheme.BgSubtle,
                 BorderColor = SetupTheme.BorderControl,
                 Radius = SetupTheme.RadiusControl,
+                BottomFocusBar = true,
                 BackColor = SetupTheme.BgCard
             };
             card.Controls.Add(dirWrap);
@@ -524,19 +692,22 @@ namespace P22Setup
             {
                 Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "P22Display"),
                 Location = new Point(10, 6),
-                Size = new Size(350, 20),
+                Size = new Size(344, 20),
                 BackColor = SetupTheme.BgSubtle,
                 ForeColor = SetupTheme.TextPrimary,
                 BorderStyle = BorderStyle.None,
                 Font = new Font("Segoe UI", 9.5f)
             };
+            _txtDir.GotFocus += (s, e) => { dirWrap.InputFocused = true; dirWrap.Invalidate(); };
+            _txtDir.LostFocus += (s, e) => { dirWrap.InputFocused = false; dirWrap.Invalidate(); };
             dirWrap.Controls.Add(_txtDir);
 
             _btnBrowse = new MonoBtn
             {
-                Text = "浏览...",
-                Location = new Point(398, 40),
-                Size = new Size(78, 30),
+                Text = "浏览",
+                IconType = 1,
+                Location = new Point(392, 40),
+                Size = new Size(84, 30),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 BackColor = SetupTheme.BgCard
             };
@@ -580,14 +751,15 @@ namespace P22Setup
             };
             Controls.Add(_lblStatus);
 
-            _progress = new MonoProgress { Location = new Point(22, 354), Size = new Size(496, 8), Value = previewMode ? 0 : 0, BackColor = BackColor };
+            _progress = new MonoProgress { Location = new Point(22, 355), Size = new Size(496, 6), Value = previewMode ? 0 : 0, BackColor = BackColor };
             Controls.Add(_progress);
 
             _btnInstall = new MonoBtn
             {
                 Text = "立即安装",
-                Location = new Point(302, 374),
-                Size = new Size(122, 34),
+                IconType = 2,
+                Location = new Point(298, 374),
+                Size = new Size(126, 34),
                 NormalBg = SetupTheme.Accent,
                 HoverBg = SetupTheme.AccentHover,
                 BorderCol = SetupTheme.Accent,
@@ -612,7 +784,7 @@ namespace P22Setup
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); DwmSetWindowAttribute(Handle, 19, ref dark, 4); } catch { }
+            SetupTheme.ApplyWin11Chrome(Handle);
         }
 
         private void BrowseFolder()
@@ -683,6 +855,7 @@ namespace P22Setup
                         _lblStatus.ForeColor = Color.FromArgb(74, 222, 128);
                         _lblStatus.Text = "安装成功！可在「应用和功能」中随时卸载。";
                         _btnInstall.Text = "完成";
+                        _btnInstall.IconType = 0;
                         _btnInstall.Enabled = true;
                         _btnClose.Text = "关闭";
                         _btnClose.Enabled = true;
