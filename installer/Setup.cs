@@ -372,23 +372,21 @@ namespace P22Setup
 
         public static void DrawLogoBadge(Graphics g, float ox, float oy)
         {
+            // Minimalist Win11 squircle + clean luminous ring synced with titlebar & app.ico
             GraphicsState st = g.Save();
             g.TranslateTransform(ox, oy);
-            using (var sq = RoundedRect(1.5f, 1.5f, 45f, 45f, 11f))
-            using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 48, 48), Color.FromArgb(52, 58, 70), Color.FromArgb(24, 27, 34), 135f))
-            using (var rim = new Pen(SetupTheme.IsLight ? Color.FromArgb(46, 0, 0, 0) : Color.FromArgb(72, 255, 255, 255), 1.1f))
+            using (var sq = RoundedRect(1.5f, 1.5f, 45f, 45f, 11.5f))
+            using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 48, 48), Color.FromArgb(56, 62, 74), Color.FromArgb(24, 27, 34), 135f))
+            using (var rim = new Pen(SetupTheme.IsLight ? Color.FromArgb(46, 0, 0, 0) : Color.FromArgb(80, 255, 255, 255), 1.15f))
             {
                 g.FillPath(bg, sq);
                 g.DrawPath(rim, sq);
             }
-            using (var inner = new SolidBrush(Color.FromArgb(16, 18, 22)))
-                g.FillEllipse(inner, 8f, 8f, 32f, 32f);
-            using (var ringGrad = new LinearGradientBrush(new Rectangle(6, 6, 36, 36), SetupTheme.BadgeRingStart, SetupTheme.BadgeRingEnd, 135f))
-            using (var ringPen = new Pen(ringGrad, 2.5f))
-                g.DrawEllipse(ringPen, 7.5f, 7.5f, 33f, 33f);
-            using (var f = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var tb = new SolidBrush(Color.White))
-                g.DrawString("P22", f, tb, new RectangleF(0f, 1f, 48f, 47f), SfCenter);
+            using (var inner = new SolidBrush(Color.FromArgb(20, 22, 28)))
+                g.FillEllipse(inner, 9.5f, 9.5f, 29f, 29f);
+            using (var ringGrad = new LinearGradientBrush(new Rectangle(7, 7, 34, 34), SetupTheme.BadgeRingStart, SetupTheme.BadgeRingEnd, 135f))
+            using (var ringPen = new Pen(ringGrad, 4.2f))
+                g.DrawEllipse(ringPen, 9.5f, 9.5f, 29f, 29f);
             g.Restore(st);
         }
     }

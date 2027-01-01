@@ -532,9 +532,11 @@ namespace P22Display
             BackColor = Color.Black;
             ForeColor = UiTheme.TextPrimary;
             Font = new Font("Microsoft YaHei UI", 9f);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         // ==================== 32-BIT PREMULTIPLIED ARGB FROSTED GLASS SHELL ====================
         private bool EnsureGlassDib(IntPtr targetHdc, int w, int h)
@@ -587,24 +589,41 @@ namespace P22Display
             int w = ClientSize.Width, h = ClientSize.Height;
             if (w <= 0 || h <= 0) return;
 
+            Rectangle clip = e.ClipRectangle;
+            if (clip.IsEmpty) clip = new Rectangle(0, 0, w, h);
+
             IntPtr targetHdc = e.Graphics.GetHdc();
             try
             {
                 if (!EnsureGlassDib(targetHdc, w, h)) return;
 
+                Color clearCol = UiTheme.BackdropAvailable ? UiTheme.GlassShellFill : UiTheme.BgWindow;
+                Rectangle previewBounds = new Rectangle(PreviewRect.X - 6, PreviewRect.Y - 6, PreviewRect.Width + 12, PreviewRect.Height + 12);
+                bool previewOnlyTick = previewBounds.Contains(clip);
+
                 using (var dibBmp = new Bitmap(_glassW, _glassH, _glassW * 4, PixelFormat.Format32bppPArgb, _glassBits))
                 using (var g = Graphics.FromImage(dibBmp))
                 {
+                    g.SetClip(clip);
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (var cb = new SolidBrush(clearCol))
+                        g.FillRectangle(cb, clip);
+
+                    g.CompositingMode = CompositingMode.SourceOver;
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    g.Clear(UiTheme.BackdropAvailable ? UiTheme.GlassShellFill : UiTheme.BgWindow);
 
-                    PaintGlassShell(g, w, h);
+                    if (previewOnlyTick)
+                        DrawGlassCircularPreview(g, PreviewRect, UiTheme.IsDark);
+                    else
+                        PaintGlassShell(g, w, h, clip);
                 }
 
+                // Flush all native Win32 ClearType texts onto _glassMemDc BEFORE atomic BitBlt!
+                GlassRenderer.FlushQueuedTexts(Handle, _glassMemDc);
+
                 // Blit ONLY the intersected dirty rectangle in top titlebar & left sidebar (never over _contentHost!)
-                Rectangle clip = e.ClipRectangle;
                 Rectangle topStrip = Rectangle.Intersect(clip, new Rectangle(0, 0, w, TitleBarH));
                 if (!topStrip.IsEmpty)
                     BitBlt(targetHdc, topStrip.X, topStrip.Y, topStrip.Width, topStrip.Height, _glassMemDc, topStrip.X, topStrip.Y, SRCCOPY);
@@ -619,100 +638,115 @@ namespace P22Display
             }
         }
 
-        private void PaintGlassShell(Graphics g, int w, int h)
+        private void PaintGlassShell(Graphics g, int w, int h, Rectangle clip)
         {
             bool dark = UiTheme.IsDark;
-            Color glassPrimary = dark ? Color.FromArgb(245, 250, 250, 252) : Color.FromArgb(245, 22, 22, 26);
-            Color glassSecondary = dark ? Color.FromArgb(200, 214, 214, 220) : Color.FromArgb(195, 76, 76, 86);
-            Color glassDim = dark ? Color.FromArgb(150, 186, 186, 196) : Color.FromArgb(155, 98, 98, 108);
+            Color glassPrimary = dark ? Color.FromArgb(255, 250, 250, 252) : Color.FromArgb(255, 22, 22, 26);
+            Color glassSecondary = dark ? Color.FromArgb(255, 206, 206, 212) : Color.FromArgb(255, 76, 76, 86);
+            Color glassDim = dark ? Color.FromArgb(255, 158, 158, 166) : Color.FromArgb(255, 98, 98, 108);
             Color dividerCol = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
 
             // 1. Top Integrated Win11 Title Bar (y = 0..42)
-            // Small Fluent squircle app mark at (16, 11)
-            using (var sq = UiUtil.RoundedRect(16, 11, 20, 20, 5.5f))
-            using (var sqBg = new LinearGradientBrush(new Rectangle(16, 11, 20, 20),
-                dark ? Color.FromArgb(235, 56, 62, 74) : Color.FromArgb(235, 42, 48, 60),
-                Color.FromArgb(235, 24, 27, 34), 135f))
-            using (var sqRim = new Pen(Color.FromArgb(dark ? 80 : 40, 255, 255, 255), 1f))
+            if (clip.IntersectsWith(new Rectangle(0, 0, w, TitleBarH)))
             {
-                g.FillPath(sqBg, sq);
-                g.DrawPath(sqRim, sq);
-            }
-            using (var ringPen = new Pen(UiTheme.Accent, 1.8f))
-                g.DrawEllipse(ringPen, 19.5f, 14.5f, 13f, 13f);
+                using (var sq = UiUtil.RoundedRect(16, 11, 20, 20, 5.5f))
+                using (var sqBg = new LinearGradientBrush(new Rectangle(16, 11, 20, 20),
+                    dark ? Color.FromArgb(235, 56, 62, 74) : Color.FromArgb(235, 42, 48, 60),
+                    Color.FromArgb(235, 24, 27, 34), 135f))
+                using (var sqRim = new Pen(Color.FromArgb(dark ? 80 : 40, 255, 255, 255), 1f))
+                {
+                    g.FillPath(sqBg, sq);
+                    g.DrawPath(sqRim, sq);
+                }
+                using (var ringPen = new Pen(UiTheme.Accent, 1.8f))
+                    g.DrawEllipse(ringPen, 19.5f, 14.5f, 13f, 13f);
 
-            using (var tf = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold))
-            using (var tb = new SolidBrush(glassPrimary))
-                g.DrawString("P22 Display", tf, tb, new RectangleF(44, 0, 110, TitleBarH), UiUtil.SfNear);
+                using (var tf = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold))
+                    GlassRenderer.QueueText("P22 Display", tf, glassPrimary, new RectangleF(44, 0, 110, TitleBarH),
+                        GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
 
-            // Subtle version pill
-            using (var vp = UiUtil.RoundedRect(130, 12, 42, 18, 4f))
-            using (var vbg = new SolidBrush(dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0)))
-            using (var vf = new Font("Segoe UI", 7.6f, FontStyle.Bold))
-            using (var vb = new SolidBrush(glassSecondary))
-            {
-                g.FillPath(vbg, vp);
-                g.DrawString("v2.2", vf, vb, new RectangleF(130, 12, 42, 18), UiUtil.SfCenter);
-            }
+                using (var vp = UiUtil.RoundedRect(130, 12, 42, 18, 4f))
+                using (var vbg = new SolidBrush(dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0)))
+                    g.FillPath(vbg, vp);
+                using (var vf = new Font("Segoe UI", 7.6f, FontStyle.Bold))
+                    GlassRenderer.QueueText("v2.2", vf, glassSecondary, new RectangleF(130, 12, 42, 18),
+                        GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
 
-            // Authentic Win11 Top-Right Caption Buttons (Minimize & Close)
-            DrawCaptionButton(g, BtnMinRect, "\uE921", false, _hoverZone == 0, _pressedZone == 0, glassPrimary, dark);
-            DrawCaptionButton(g, BtnCloseRect, "\uE8BB", true, _hoverZone == 1, _pressedZone == 1, glassPrimary, dark);
-
-            // 3. Left Glass Sidebar — Live Circular P22 Preview (38, 52, 200, 200)
-            DrawGlassCircularPreview(g, PreviewRect, dark);
-
-            using (var hf = new Font("Microsoft YaHei UI", 7.5f))
-            using (var hb = new SolidBrush(glassDim))
-                g.DrawString("540×540 · 滚轮缩放 / 拖拽偏移", hf, hb, new RectangleF(16, 255, 244, 16), UiUtil.SfCenter);
-
-            // 4. Translucent Glass Telemetry Pill (16, 276, 244, 58)
-            Color teleFill = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(145, 255, 255, 255);
-            Color teleRim = dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0);
-            using (var tp = UiUtil.RoundedRect(TelemetryRect.X + 0.5f, TelemetryRect.Y + 0.5f, TelemetryRect.Width - 1f, TelemetryRect.Height - 1f, 6f))
-            using (var tbg = new SolidBrush(teleFill))
-            using (var tpen = new Pen(teleRim, 1f))
-            {
-                g.FillPath(tbg, tp);
-                g.DrawPath(tpen, tp);
+                DrawCaptionButton(g, BtnMinRect, "\uE921", false, _hoverZone == 0, _pressedZone == 0, glassPrimary, dark);
+                DrawCaptionButton(g, BtnCloseRect, "\uE8BB", true, _hoverZone == 1, _pressedZone == 1, glassPrimary, dark);
             }
 
-            Color dotCol = _connStatusOk ? UiTheme.StatusOk : (dark ? UiTheme.TextSecondary : UiTheme.TextDim);
-            using (var sf = new Font("Microsoft YaHei UI", 7.9f, FontStyle.Bold))
+            // 2. Left Glass Sidebar — Live Circular P22 Preview (38, 52, 200, 200)
+            if (clip.IntersectsWith(new Rectangle(PreviewRect.X - 6, PreviewRect.Y - 6, PreviewRect.Width + 12, PreviewRect.Height + 12)))
+                DrawGlassCircularPreview(g, PreviewRect, dark);
+
+            if (clip.IntersectsWith(new Rectangle(16, 254, 244, 18)))
             {
-                SizeF stSz = g.MeasureString(_connStatusText, sf, TelemetryRect.Width - 24, StringFormat.GenericTypographic);
-                float totalW = 7f + 6f + stSz.Width;
-                float sx = TelemetryRect.X + Math.Max(10f, (TelemetryRect.Width - totalW) * 0.5f);
-                using (var db = new SolidBrush(dotCol))
-                    g.FillEllipse(db, sx, TelemetryRect.Y + 9.5f, 6.5f, 6.5f);
-                using (var sb = new SolidBrush(_connStatusOk ? dotCol : glassSecondary))
-                    g.DrawString(_connStatusText, sf, sb, new RectangleF(sx + 11f, TelemetryRect.Y + 4f, TelemetryRect.Right - sx - 14f, 17f), UiUtil.SfNearEllipsis);
+                using (var hf = new Font("Microsoft YaHei UI", 7.8f))
+                    GlassRenderer.QueueText("540×540 · 滚轮缩放 / 拖拽偏移", hf, glassDim, new RectangleF(16, 254, 244, 18),
+                        GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
             }
 
-            using (var tf = new Font("Bahnschrift", 12.2f, FontStyle.Bold))
-            using (var tb = new SolidBrush(glassPrimary))
-                g.DrawString(_liveTempsText, tf, tb, new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 21, TelemetryRect.Width - 16, 20), UiUtil.SfCenter);
+            // 3. Translucent Glass Telemetry Pill (16, 276, 244, 58)
+            if (clip.IntersectsWith(TelemetryRect))
+            {
+                Color teleFill = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(145, 255, 255, 255);
+                Color teleRim = dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0);
+                using (var tp = UiUtil.RoundedRect(TelemetryRect.X + 0.5f, TelemetryRect.Y + 0.5f, TelemetryRect.Width - 1f, TelemetryRect.Height - 1f, 6f))
+                using (var tbg = new SolidBrush(teleFill))
+                using (var tpen = new Pen(teleRim, 1f))
+                {
+                    g.FillPath(tbg, tp);
+                    g.DrawPath(tpen, tp);
+                }
 
-            using (var subF = new Font("Microsoft YaHei UI", 7.3f))
-            using (var subB = new SolidBrush(glassDim))
-                g.DrawString(_sensorSourceText, subF, subB, new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 40, TelemetryRect.Width - 16, 15), UiUtil.SfCenterEllipsis);
+                Color dotCol = _connStatusOk ? UiTheme.StatusOk : (dark ? UiTheme.TextSecondary : UiTheme.TextDim);
+                using (var sf = new Font("Microsoft YaHei UI", 8.0f, FontStyle.Bold))
+                {
+                    SizeF stSz = g.MeasureString(_connStatusText, sf, TelemetryRect.Width - 24, StringFormat.GenericTypographic);
+                    float totalW = 7f + 6f + stSz.Width;
+                    float sx = TelemetryRect.X + Math.Max(10f, (TelemetryRect.Width - totalW) * 0.5f);
+                    using (var db = new SolidBrush(dotCol))
+                        g.FillEllipse(db, sx, TelemetryRect.Y + 9.5f, 6.5f, 6.5f);
+                    GlassRenderer.QueueText(_connStatusText, sf, _connStatusOk ? dotCol : glassSecondary,
+                        new RectangleF(sx + 11f, TelemetryRect.Y + 4f, TelemetryRect.Right - sx - 14f, 17f),
+                        GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
+                }
 
-            // 5. Two Quick Glass Buttons (Screen Toggle & Rotate 90°)
-            DrawGlassButton(g, BtnScreenRect, _config.ScreenOn ? "屏幕开启" : "屏幕关闭", FluentIcon.Power,
-                _hoverZone == 2, _pressedZone == 2, false, _config.ScreenOn ? UiTheme.StatusOk : Color.Empty, glassPrimary, glassSecondary, dark);
-            DrawGlassButton(g, BtnRotRect, "旋转 90°", FluentIcon.Rotate,
-                _hoverZone == 3, _pressedZone == 3, false, Color.Empty, glassPrimary, glassSecondary, dark);
+                using (var tf = new Font("Bahnschrift", 12.2f, FontStyle.Bold))
+                    GlassRenderer.QueueText(_liveTempsText, tf, glassPrimary,
+                        new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 21, TelemetryRect.Width - 16, 20),
+                        GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
 
-            using (var divP = new Pen(dividerCol, 1f))
-                g.DrawLine(divP, 20, 386, SidebarW - 20, 386);
+                using (var subF = new Font("Microsoft YaHei UI", 7.5f))
+                    GlassRenderer.QueueText(_sensorSourceText, subF, glassDim,
+                        new RectangleF(TelemetryRect.X + 8, TelemetryRect.Y + 40, TelemetryRect.Width - 16, 15),
+                        GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
+            }
 
-            // 6. Authentic Windows 11 Vertical NavigationView (4 items + 3x16px left Accent pill!)
+            // 4. Two Quick Glass Buttons (Screen Toggle & Rotate 90°)
+            if (clip.IntersectsWith(BtnScreenRect))
+                DrawGlassButton(g, BtnScreenRect, _config.ScreenOn ? "屏幕开启" : "屏幕关闭", FluentIcon.Power,
+                    _hoverZone == 2, _pressedZone == 2, false, _config.ScreenOn ? UiTheme.StatusOk : Color.Empty, glassPrimary, glassSecondary, dark);
+            if (clip.IntersectsWith(BtnRotRect))
+                DrawGlassButton(g, BtnRotRect, "旋转 90°", FluentIcon.Rotate,
+                    _hoverZone == 3, _pressedZone == 3, false, Color.Empty, glassPrimary, glassSecondary, dark);
+
+            if (clip.IntersectsWith(new Rectangle(20, 385, SidebarW - 40, 3)))
+            {
+                using (var divP = new Pen(dividerCol, 1f))
+                    g.DrawLine(divP, 20, 386, SidebarW - 20, 386);
+            }
+
+            // 5. Authentic Windows 11 Vertical NavigationView (4 items + 3x16px left Accent pill!)
             using (var nfReg = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular))
             using (var nfBold = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold))
             {
+                Color navAccent = UiTheme.EnsureContrast(UiTheme.AccentIndicator, dark ? Color.FromArgb(46, 46, 46) : Color.FromArgb(245, 245, 245), 3.0);
                 for (int i = 0; i < 4; i++)
                 {
                     Rectangle r = NavItemRects[i];
+                    if (!clip.IntersectsWith(r)) continue;
                     bool sel = (i == _activeTab);
                     bool hov = (_hoverZone == 10 + i);
                     bool down = (_pressedZone == 10 + i);
@@ -737,8 +771,6 @@ namespace P22Display
                         }
                     }
 
-                    // Signature Win11 3x16px Left Accent Indicator Pill (WCAG contrast protected)
-                    Color navAccent = UiTheme.EnsureContrast(UiTheme.AccentIndicator, dark ? Color.FromArgb(46, 46, 46) : Color.FromArgb(245, 245, 245), 3.0);
                     if (sel)
                     {
                         using (var pill = UiUtil.RoundedRect(r.X + 2f, r.Y + (r.Height - 16f) * 0.5f, 3f, 16f, 1.5f))
@@ -749,19 +781,23 @@ namespace P22Display
                     Color iconCol = sel ? navAccent : (hov ? glassPrimary : glassSecondary);
                     Color txtCol = sel ? glassPrimary : (hov ? glassPrimary : glassSecondary);
                     FluentIconDrawer.Draw(g, NavIcons[i], r.X + 16f, r.Y + (r.Height - 15f) * 0.5f, 15f, iconCol);
-                    using (var tb = new SolidBrush(txtCol))
-                        g.DrawString(NavTitles[i], sel ? nfBold : nfReg, tb, new RectangleF(r.X + 42f, r.Y, r.Width - 50f, r.Height), UiUtil.SfNear);
+                    GlassRenderer.QueueText(NavTitles[i], sel ? nfBold : nfReg, txtCol, new RectangleF(r.X + 42f, r.Y, r.Width - 50f, r.Height),
+                        GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
                 }
             }
 
-            // 7. Bottom Utility Strip (2x2 glass buttons)
-            using (var divP = new Pen(dividerCol, 1f))
-                g.DrawLine(divP, 20, 622, SidebarW - 20, 622);
+            // 6. Bottom Utility Strip (2x2 glass buttons)
+            if (clip.IntersectsWith(new Rectangle(20, 621, SidebarW - 40, 3)))
+            {
+                using (var divP = new Pen(dividerCol, 1f))
+                    g.DrawLine(divP, 20, 622, SidebarW - 20, 622);
+            }
 
             for (int i = 0; i < 4; i++)
             {
-                DrawGlassButton(g, UtilBtnRects[i], UtilTitles[i], UtilIcons[i],
-                    _hoverZone == 20 + i, _pressedZone == 20 + i, i == 3, Color.Empty, glassPrimary, glassSecondary, dark);
+                if (clip.IntersectsWith(UtilBtnRects[i]))
+                    DrawGlassButton(g, UtilBtnRects[i], UtilTitles[i], UtilIcons[i],
+                        _hoverZone == 20 + i, _pressedZone == 20 + i, i == 3, Color.Empty, glassPrimary, glassSecondary, dark);
             }
         }
 
@@ -884,8 +920,8 @@ namespace P22Display
                 float iy = r.Y + (r.Height - iconSz) * 0.5f;
 
                 FluentIconDrawer.Draw(g, icon, sx, iy, iconSz, isDanger && !hover ? tc : (hover ? tc : secondaryFg));
-                using (var tb = new SolidBrush(tc))
-                    g.DrawString(text, f, tb, new RectangleF(sx + iconSz + gap - 1f, r.Y, r.Right - (sx + iconSz + gap) - dotExtra + 2f, r.Height), UiUtil.SfNear);
+                GlassRenderer.QueueText(text, f, tc, new RectangleF(sx + iconSz + gap, r.Y, r.Right - (sx + iconSz + gap) - dotExtra + 2f, r.Height),
+                    GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
 
                 if (statusDot.A > 0)
                 {
@@ -2560,35 +2596,49 @@ namespace P22Display
 
                             string cpuStr = data.CpuTemp.HasValue ? Math.Round(data.CpuTemp.Value).ToString("0") + "°C" : "--°C";
                             string gpuStr = data.GpuTemp.HasValue ? Math.Round(data.GpuTemp.Value).ToString("0") + "°C" : "--°C";
-                            _liveTempsText = string.Format("CPU {0}  ·  GPU {1}", cpuStr, gpuStr);
+                            string nextTemps = string.Format("CPU {0}  ·  GPU {1}", cpuStr, gpuStr);
 
-                            if (!string.IsNullOrEmpty(autoNote)) _lblAutoStatus.Text = "●  当前触发: " + autoNote;
-                            else _lblAutoStatus.Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
+                            string nextAuto = !string.IsNullOrEmpty(autoNote)
+                                ? ("●  当前触发: " + autoNote)
+                                : "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
+                            if (_lblAutoStatus.Text != nextAuto) _lblAutoStatus.Text = nextAuto;
 
+                            string nextMusic;
                             if (mediaSnap != null && mediaSnap.HasSession && !string.IsNullOrEmpty(mediaSnap.Title))
                             {
                                 string st = mediaSnap.IsPlaying ? "播放中: " : "已暂停: ";
                                 string art = string.IsNullOrEmpty(mediaSnap.Artist) ? "" : (" — " + mediaSnap.Artist);
-                                _lblMusicLive.Text = st + mediaSnap.Title + art + (string.IsNullOrEmpty(mediaSnap.SourceApp) ? "" : (" [" + mediaSnap.SourceApp + "]"));
+                                nextMusic = st + mediaSnap.Title + art + (string.IsNullOrEmpty(mediaSnap.SourceApp) ? "" : (" [" + mediaSnap.SourceApp + "]"));
                             }
-                            else _lblMusicLive.Text = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
+                            else nextMusic = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
+                            if (_lblMusicLive.Text != nextMusic) _lblMusicLive.Text = nextMusic;
 
+                            string nextConn;
+                            bool nextConnOk;
                             if (connected && sendOk)
                             {
-                                _connStatusText = "已连接 MPG CORELIQUID P22";
-                                _connStatusOk = true;
+                                nextConn = "已连接 MPG CORELIQUID P22";
+                                nextConnOk = true;
                                 string trayTxt = string.Format("已连接 P22 | CPU {0} | GPU {1}", cpuStr, gpuStr);
-                                _trayStatusItem.Text = trayTxt;
-                                _trayIcon.Text = trayTxt.Length > 60 ? trayTxt.Substring(0, 60) : trayTxt;
+                                if (_trayStatusItem.Text != trayTxt) _trayStatusItem.Text = trayTxt;
+                                string shortTray = trayTxt.Length > 60 ? trayTxt.Substring(0, 60) : trayTxt;
+                                if (_trayIcon.Text != shortTray) _trayIcon.Text = shortTray;
                             }
                             else
                             {
-                                _connStatusText = string.IsNullOrEmpty(usbErr) ? "未连接 P22 设备" : usbErr;
-                                _connStatusOk = false;
-                                _trayStatusItem.Text = usbErr;
-                                _trayIcon.Text = "P22 未连接";
+                                nextConn = string.IsNullOrEmpty(usbErr) ? "未连接 P22 设备" : usbErr;
+                                nextConnOk = false;
+                                if (_trayStatusItem.Text != usbErr) _trayStatusItem.Text = usbErr;
+                                if (_trayIcon.Text != "P22 未连接") _trayIcon.Text = "P22 未连接";
                             }
-                            Invalidate(TelemetryRect);
+
+                            if (nextTemps != _liveTempsText || nextConn != _connStatusText || nextConnOk != _connStatusOk)
+                            {
+                                _liveTempsText = nextTemps;
+                                _connStatusText = nextConn;
+                                _connStatusOk = nextConnOk;
+                                Invalidate(TelemetryRect);
+                            }
                         }));
                     }
                     catch { Interlocked.Exchange(ref _uiUpdateQueued, 0); }
@@ -2907,30 +2957,23 @@ namespace P22Display
 
         private static Icon CreateAppIcon()
         {
-            try
-            {
-                Icon assoc = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                if (assoc != null) return assoc;
-            }
-            catch { }
-
-            using (var bmp = new Bitmap(32, 32))
+            // Minimalist Win11 squircle + clean luminous ring matching the titlebar icon (Image 2)
+            using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
-                using (var sq = UiUtil.RoundedRect(1, 1, 30, 30, 7.5f))
-                using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(52, 57, 68), Color.FromArgb(26, 29, 36), 135f))
-                using (var rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f))
+                using (var sq = UiUtil.RoundedRect(1.5f, 1.5f, 29f, 29f, 7.5f))
+                using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(245, 56, 62, 74), Color.FromArgb(245, 24, 27, 34), 135f))
+                using (var rim = new Pen(Color.FromArgb(95, 255, 255, 255), 1.1f))
                 {
                     g.FillPath(bg, sq);
                     g.DrawPath(rim, sq);
                 }
-                using (var accentPen = new Pen(UiTheme.Accent, 2.2f))
-                    g.DrawEllipse(accentPen, 5, 5, 22, 22);
-                using (var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(Color.White))
-                    g.DrawString("P22", font, brush, new RectangleF(0, 1, 32, 30), UiUtil.SfCenter);
+                using (var inner = new SolidBrush(Color.FromArgb(235, 20, 22, 28)))
+                    g.FillEllipse(inner, 6.5f, 6.5f, 19f, 19f);
+                using (var accentPen = new Pen(UiTheme.Accent, 2.8f))
+                    g.DrawEllipse(accentPen, 6.5f, 6.5f, 19f, 19f);
 
                 IntPtr hIcon = bmp.GetHicon();
                 try

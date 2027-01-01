@@ -18,13 +18,22 @@ namespace P22Display
     interface IGlassHost { }
 
     /// <summary>
-    /// Zero-leak thread-static 32-bit premultiplied ARGB DIB compositor for child WinForms controls.
-    /// Enables genuine per-pixel DWM Acrylic / Mica / Mica Alt translucency across the entire right content
-    /// pane, SettingsCards, and controls with zero flicker and zero ClearType alpha holes.
+    /// Zero-leak thread-static 32-bit premultiplied ARGB DIB compositor for child WinForms controls,
+    /// paired with native Win32 uxtheme DrawThemeTextEx (DTT_COMPOSITED) for razor-sharp ClearType
+    /// text directly on translucent DWM Acrylic / Mica / Mica Alt glass (zero alpha holes, zero blur).
     /// </summary>
     static class GlassRenderer
     {
         private const int SRCCOPY = 0x00CC0020;
+        public const uint DT_LEFT = 0x00000000;
+        public const uint DT_CENTER = 0x00000001;
+        public const uint DT_RIGHT = 0x00000002;
+        public const uint DT_VCENTER = 0x00000004;
+        public const uint DT_WORDBREAK = 0x00000010;
+        public const uint DT_SINGLELINE = 0x00000020;
+        public const uint DT_NOCLIP = 0x00000100;
+        public const uint DT_NOPREFIX = 0x00000800;
+        public const uint DT_END_ELLIPSIS = 0x00008000;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct BITMAPINFOHEADER
@@ -37,12 +46,36 @@ namespace P22Display
         [StructLayout(LayoutKind.Sequential)]
         private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public int bmiColors; }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DTTOPTS
+        {
+            public int dwSize, dwFlags, crText, crBorder, crShadow, iTextShadowType;
+            public int ptShadowOffsetX, ptShadowOffsetY, iBorderSize, iFontPropId, iColorPropId, iStateId;
+            public int fApplyOverlay, iGlowSize;
+            public IntPtr pfnDrawTextCallback, lParam;
+        }
+
+        private struct PendingText
+        {
+            public string Text;
+            public IntPtr HFont;
+            public Color Color;
+            public Rectangle Rect;
+            public uint Flags;
+        }
+
         [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
         [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
         [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern IntPtr OpenThemeData(IntPtr hwnd, string pszClassList);
+        [DllImport("uxtheme.dll")] private static extern int CloseThemeData(IntPtr hTheme);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int DrawThemeTextEx(IntPtr hTheme, IntPtr hdc, int iPartId, int iStateId, string pszText, int iCharCount, uint dwFlags, ref RECT pRect, ref DTTOPTS pOptions);
 
         [ThreadStatic] private static IntPtr _memDc;
         [ThreadStatic] private static IntPtr _dib;
@@ -50,6 +83,9 @@ namespace P22Display
         [ThreadStatic] private static IntPtr _bits;
         [ThreadStatic] private static int _capW;
         [ThreadStatic] private static int _capH;
+        [ThreadStatic] private static IntPtr _hTheme;
+        [ThreadStatic] private static Dictionary<string, IntPtr> _hFontCache;
+        [ThreadStatic] private static List<PendingText> _pendingTexts;
 
         public static bool IsGlassControl(Control c)
         {
@@ -73,6 +109,94 @@ namespace P22Display
             return UiTheme.GlassShellFill;
         }
 
+        private static IntPtr GetThemeHandle(IntPtr hwnd)
+        {
+            if (_hTheme == IntPtr.Zero)
+                _hTheme = OpenThemeData(hwnd, "Window");
+            return _hTheme;
+        }
+
+        private static IntPtr GetCachedHFont(Font f)
+        {
+            if (_hFontCache == null) _hFontCache = new Dictionary<string, IntPtr>(32);
+            string key = f.Name + "|" + f.Size.ToString("0.##") + "|" + (int)f.Style + "|" + (int)f.Unit;
+            IntPtr hf;
+            if (_hFontCache.TryGetValue(key, out hf) && hf != IntPtr.Zero)
+                return hf;
+            hf = f.ToHfont();
+            _hFontCache[key] = hf;
+            return hf;
+        }
+
+        /// <summary>
+        /// Queues a native Win32 ClearType text draw (DTT_COMPOSITED) to be flushed directly onto the 32bpp glass DIB.
+        /// </summary>
+        public static void QueueText(string text, Font font, Color color, RectangleF rect, uint dtFlags)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return;
+            if (_pendingTexts == null) _pendingTexts = new List<PendingText>(16);
+            _pendingTexts.Add(new PendingText
+            {
+                Text = text,
+                HFont = GetCachedHFont(font),
+                Color = color,
+                Rect = new Rectangle((int)Math.Round(rect.X), (int)Math.Round(rect.Y), (int)Math.Ceiling(rect.Width), (int)Math.Ceiling(rect.Height)),
+                Flags = dtFlags | DT_NOPREFIX
+            });
+        }
+
+        /// <summary>
+        /// Draws native Win32 ClearType text (DTT_COMPOSITED) directly onto an arbitrary 32bpp top-down DIB HDC (e.g. MainForm glass shell).
+        /// </summary>
+        public static void DrawNativeText(IntPtr hwnd, IntPtr memDc, string text, Font font, Color color, RectangleF rect, uint dtFlags)
+        {
+            if (string.IsNullOrEmpty(text) || font == null || memDc == IntPtr.Zero) return;
+            IntPtr theme = GetThemeHandle(hwnd);
+            if (theme == IntPtr.Zero) return;
+
+            IntPtr hf = GetCachedHFont(font);
+            IntPtr oldF = SelectObject(memDc, hf);
+            var opts = new DTTOPTS
+            {
+                dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
+                dwFlags = 0x2000 | 0x0001, // DTT_COMPOSITED | DTT_TEXTCOLOR
+                crText = ColorTranslator.ToWin32(Color.FromArgb(255, color.R, color.G, color.B))
+            };
+            var rc = new RECT
+            {
+                Left = (int)Math.Round(rect.X),
+                Top = (int)Math.Round(rect.Y),
+                Right = (int)Math.Round(rect.X + rect.Width),
+                Bottom = (int)Math.Round(rect.Y + rect.Height)
+            };
+            DrawThemeTextEx(theme, memDc, 0, 0, text, -1, dtFlags | DT_NOPREFIX, ref rc, ref opts);
+            if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
+        }
+
+        public static void FlushQueuedTexts(IntPtr hwnd, IntPtr memDc)
+        {
+            if (_pendingTexts == null || _pendingTexts.Count == 0) return;
+            IntPtr theme = GetThemeHandle(hwnd);
+            if (theme != IntPtr.Zero && memDc != IntPtr.Zero)
+            {
+                var opts = new DTTOPTS
+                {
+                    dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
+                    dwFlags = 0x2000 | 0x0001 // DTT_COMPOSITED | DTT_TEXTCOLOR
+                };
+                for (int i = 0; i < _pendingTexts.Count; i++)
+                {
+                    PendingText pt = _pendingTexts[i];
+                    IntPtr oldF = SelectObject(memDc, pt.HFont);
+                    opts.crText = ColorTranslator.ToWin32(Color.FromArgb(255, pt.Color.R, pt.Color.G, pt.Color.B));
+                    var rc = new RECT { Left = pt.Rect.Left, Top = pt.Rect.Top, Right = pt.Rect.Right, Bottom = pt.Rect.Bottom };
+                    DrawThemeTextEx(theme, memDc, 0, 0, pt.Text, -1, pt.Flags, ref rc, ref opts);
+                    if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
+                }
+            }
+            _pendingTexts.Clear();
+        }
+
         private static bool EnsureCapacity(IntPtr targetHdc, int w, int h)
         {
             if (w <= 0 || h <= 0) return false;
@@ -81,7 +205,7 @@ namespace P22Display
 
             int newW = Math.Max(w, _capW);
             int newH = Math.Max(h, _capH);
-            Release();
+            ReleaseSurfaceOnly();
 
             _memDc = CreateCompatibleDC(targetHdc);
             if (_memDc == IntPtr.Zero) return false;
@@ -95,10 +219,10 @@ namespace P22Display
             bi.bmiHeader.biCompression = 0;
 
             _dib = CreateDIBSection(_memDc, ref bi, 0, out _bits, IntPtr.Zero, 0);
-            if (_dib == IntPtr.Zero || _bits == IntPtr.Zero) { Release(); return false; }
+            if (_dib == IntPtr.Zero || _bits == IntPtr.Zero) { ReleaseSurfaceOnly(); return false; }
 
             _oldBmp = SelectObject(_memDc, _dib);
-            if (_oldBmp == IntPtr.Zero) { Release(); return false; }
+            if (_oldBmp == IntPtr.Zero) { ReleaseSurfaceOnly(); return false; }
 
             _capW = newW;
             _capH = newH;
@@ -112,6 +236,7 @@ namespace P22Display
 
             bool glass = IsGlassControl(c);
             Color surfaceBg = GetParentSurfaceColor(c);
+            if (_pendingTexts != null) _pendingTexts.Clear();
 
             IntPtr hdc = e.Graphics.GetHdc();
             try
@@ -134,15 +259,19 @@ namespace P22Display
                     draw(g, surfaceBg, glass);
                 }
 
+                // Flush all native Win32 ClearType texts directly onto the 32bpp glass DIB before atomic BitBlt!
+                FlushQueuedTexts(c.IsHandleCreated ? c.Handle : IntPtr.Zero, _memDc);
+
                 BitBlt(hdc, 0, 0, w, h, _memDc, 0, 0, SRCCOPY);
             }
             finally
             {
+                if (_pendingTexts != null) _pendingTexts.Clear();
                 e.Graphics.ReleaseHdc(hdc);
             }
         }
 
-        public static void Release()
+        private static void ReleaseSurfaceOnly()
         {
             if (_memDc != IntPtr.Zero)
             {
@@ -154,6 +283,23 @@ namespace P22Display
             _bits = IntPtr.Zero;
             _capW = 0;
             _capH = 0;
+        }
+
+        public static void Release()
+        {
+            ReleaseSurfaceOnly();
+            if (_hFontCache != null)
+            {
+                foreach (var kv in _hFontCache)
+                    if (kv.Value != IntPtr.Zero) DeleteObject(kv.Value);
+                _hFontCache.Clear();
+            }
+            if (_hTheme != IntPtr.Zero)
+            {
+                CloseThemeData(_hTheme);
+                _hTheme = IntPtr.Zero;
+            }
+            if (_pendingTexts != null) _pendingTexts.Clear();
         }
     }
 
@@ -838,9 +984,11 @@ namespace P22Display
 
         public GlassPanel()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void WndProc(ref Message m)
         {
@@ -895,11 +1043,12 @@ namespace P22Display
 
         public FluentLabel()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             TabStop = false;
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e) { }
         protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
 
         protected override void WndProc(ref Message m)
@@ -913,14 +1062,16 @@ namespace P22Display
             GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
                 if (string.IsNullOrEmpty(Text)) return;
-                StringFormat sf;
-                if (MultiLine) sf = UiUtil.SfNearTopWrap;
-                else if (TextAlign == ContentAlignment.MiddleRight) sf = AutoEllipsis ? UiUtil.SfFarEllipsis : UiUtil.SfFar;
-                else if (TextAlign == ContentAlignment.MiddleCenter) sf = AutoEllipsis ? UiUtil.SfCenterEllipsis : UiUtil.SfCenter;
-                else sf = AutoEllipsis ? UiUtil.SfNearEllipsis : UiUtil.SfNear;
-
-                using (var b = new SolidBrush(ForeColor))
-                    g.DrawString(Text, Font, b, new RectangleF(0, 0, Width, Height), sf);
+                uint flags;
+                if (MultiLine)
+                    flags = GlassRenderer.DT_LEFT | GlassRenderer.DT_WORDBREAK;
+                else
+                {
+                    uint align = TextAlign == ContentAlignment.MiddleRight ? GlassRenderer.DT_RIGHT
+                               : (TextAlign == ContentAlignment.MiddleCenter ? GlassRenderer.DT_CENTER : GlassRenderer.DT_LEFT);
+                    flags = align | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | (AutoEllipsis ? GlassRenderer.DT_END_ELLIPSIS : 0u);
+                }
+                GlassRenderer.QueueText(Text, Font, ForeColor, new RectangleF(0, 0, Width, Height), flags);
             });
         }
     }
@@ -932,11 +1083,13 @@ namespace P22Display
     {
         public FluentHairline()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Height = 1;
             TabStop = false;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void WndProc(ref Message m)
         {
@@ -963,11 +1116,13 @@ namespace P22Display
 
         public FluentSectionHeader()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold);
             Height = 22;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void WndProc(ref Message m)
         {
@@ -986,8 +1141,8 @@ namespace P22Display
                     FluentIconDrawer.Draw(g, Icon, 0f, (Height - iconSz) * 0.5f, iconSz, UiTheme.TextSecondary);
                     textX = iconSz + 7f;
                 }
-                using (var b = new SolidBrush(UiTheme.TextPrimary))
-                    g.DrawString(Text, Font, b, new RectangleF(textX, 0, Width - textX, Height), UiUtil.SfNearEllipsis);
+                GlassRenderer.QueueText(Text, Font, UiTheme.TextPrimary, new RectangleF(textX, 0, Width - textX, Height),
+                    GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
             });
         }
     }
@@ -1002,10 +1157,12 @@ namespace P22Display
 
         public RoundedCard()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             BackColor = UiTheme.BgCard;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         public Color CurrentFill { get { return UseSubtleSurface ? UiTheme.BgSubtle : UiTheme.BgCard; } }
 
@@ -1052,11 +1209,13 @@ namespace P22Display
 
         public MonoButton()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.8f);
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
@@ -1162,24 +1321,23 @@ namespace P22Display
 
                 try
                 {
-                    using (var brush = new SolidBrush(tc))
+                    if (Icon == FluentIcon.None)
                     {
-                        if (Icon == FluentIcon.None)
-                        {
-                            g.DrawString(Text, drawFont, brush, new RectangleF(0, 0, Width, Height), UiUtil.SfCenter);
-                        }
-                        else
-                        {
-                            float iconSz = Height >= 36 ? 15f : 13.5f;
-                            float gap = 5.5f;
-                            SizeF textSz = g.MeasureString(Text, drawFont, Width, StringFormat.GenericTypographic);
-                            float totalW = iconSz + gap + textSz.Width;
-                            float startX = Math.Max(7f, (Width - totalW) * 0.5f);
-                            float iconY = (Height - iconSz) * 0.5f;
+                        GlassRenderer.QueueText(Text, drawFont, tc, new RectangleF(0, 0, Width, Height),
+                            GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
+                    }
+                    else
+                    {
+                        float iconSz = Height >= 36 ? 15f : 13.5f;
+                        float gap = 5.5f;
+                        SizeF textSz = g.MeasureString(Text, drawFont, Width, StringFormat.GenericTypographic);
+                        float totalW = iconSz + gap + textSz.Width;
+                        float startX = Math.Max(7f, (Width - totalW) * 0.5f);
+                        float iconY = (Height - iconSz) * 0.5f;
 
-                            FluentIconDrawer.Draw(g, Icon, startX, iconY, iconSz, tc);
-                            g.DrawString(Text, drawFont, brush, new RectangleF(startX + iconSz + gap - 1f, 0, Width - (startX + iconSz + gap) + 2f, Height), UiUtil.SfNear);
-                        }
+                        FluentIconDrawer.Draw(g, Icon, startX, iconY, iconSz, tc);
+                        GlassRenderer.QueueText(Text, drawFont, tc, new RectangleF(startX + iconSz + gap, 0, Width - (startX + iconSz + gap) + 2f, Height),
+                            GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
                     }
                 }
                 finally
@@ -1206,11 +1364,13 @@ namespace P22Display
 
         public MonoSlider()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Height = 24;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
@@ -1284,12 +1444,14 @@ namespace P22Display
 
         public MonoSegmented()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.4f);
             Height = 28;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnMouseMove(MouseEventArgs e) { int idx = HitTest(e.X); if (idx != _hoverIndex) { _hoverIndex = idx; Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { _hoverIndex = -1; Invalidate(); base.OnMouseLeave(e); }
@@ -1370,8 +1532,8 @@ namespace P22Display
 
                     Color tc = sel ? UiTheme.TextPrimary : (hov ? UiTheme.TextPrimary : UiTheme.TextSecondary);
                     using (var f = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
-                    using (var b = new SolidBrush(tc))
-                        g.DrawString(_items[i], f, b, new RectangleF(rect.X, rect.Y - 0.5f, rect.Width, rect.Height), UiUtil.SfCenter);
+                        GlassRenderer.QueueText(_items[i], f, tc, new RectangleF(rect.X, rect.Y - 0.5f, rect.Width, rect.Height),
+                            GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
                 }
             });
         }
@@ -1385,12 +1547,14 @@ namespace P22Display
 
         public MonoToggle()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.8f);
             Height = 26;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
@@ -1436,8 +1600,9 @@ namespace P22Display
                         g.FillEllipse(knob, 4f, py + (ph - knobD) * 0.5f, knobD, knobD);
                 }
 
-                using (var brush = new SolidBrush(_checked ? UiTheme.TextPrimary : UiTheme.TextSecondary))
-                    g.DrawString(Text, Font, brush, new RectangleF(pw + 10f, 0, Width - pw - 10f, Height), UiUtil.SfNearEllipsis);
+                GlassRenderer.QueueText(Text, Font, _checked ? UiTheme.TextPrimary : UiTheme.TextSecondary,
+                    new RectangleF(pw + 10f, 0, Width - pw - 10f, Height),
+                    GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
             });
         }
     }
@@ -1448,12 +1613,14 @@ namespace P22Display
         private bool _hover;
         public ColorChip()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.5f);
             Size = new Size(141, 28);
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
@@ -1492,8 +1659,8 @@ namespace P22Display
                 using (var rim = new Pen(Color.FromArgb(UiTheme.IsDark ? 100 : 80, UiTheme.IsDark ? Color.White : Color.Black), 1f))
                 { g.FillEllipse(sw, 9, swY, swSz, swSz); g.DrawEllipse(rim, 9, swY, swSz, swSz); }
 
-                using (var tb = new SolidBrush(UiTheme.TextPrimary))
-                    g.DrawString(Text, Font, tb, new RectangleF(30, 0, Width - 34, Height), UiUtil.SfNear);
+                GlassRenderer.QueueText(Text, Font, UiTheme.TextPrimary, new RectangleF(30, 0, Width - 34, Height),
+                    GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE);
             });
         }
     }
@@ -1549,7 +1716,7 @@ namespace P22Display
 
         public MonoDropdown()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.6f);
@@ -1615,6 +1782,8 @@ namespace P22Display
             base.OnMouseDown(e);
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
@@ -1646,8 +1815,8 @@ namespace P22Display
 
                 string disp = string.IsNullOrEmpty(_selected) ? "（未选择）" : _selected;
                 Color tc = string.IsNullOrEmpty(_selected) ? UiTheme.TextDim : UiTheme.TextPrimary;
-                using (var b = new SolidBrush(tc))
-                    g.DrawString(disp, Font, b, new RectangleF(10, 0, Width - 26, Height), UiUtil.SfNearEllipsis);
+                GlassRenderer.QueueText(disp, Font, tc, new RectangleF(10, 0, Width - 28, Height),
+                    GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
 
                 if (UiTheme.HasSegoeFluentIcons)
                 {
@@ -1812,11 +1981,13 @@ namespace P22Display
 
         public PresetGalleryControl()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 7.8f);
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         public string SelectedName
         {
@@ -1947,8 +2118,8 @@ namespace P22Display
                             g.DrawPath(pen, p);
                         }
                         FluentIconDrawer.Draw(g, FluentIcon.Save, thumbR.X + (thumbR.Width - 15) * 0.5f, thumbR.Y + (thumbR.Height - 15) * 0.5f, 15f, hov ? UiTheme.AccentForeground : UiTheme.TextSecondary);
-                        using (var tb = new SolidBrush(hov ? UiTheme.TextPrimary : UiTheme.TextDim))
-                            g.DrawString("保存方案", Font, tb, labelR, UiUtil.SfCenterEllipsis);
+                        GlassRenderer.QueueText("保存方案", Font, hov ? UiTheme.TextPrimary : UiTheme.TextDim, labelR,
+                            GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
                         continue;
                     }
 
@@ -1983,8 +2154,8 @@ namespace P22Display
                     }
 
                     using (var lf = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
-                    using (var lb = new SolidBrush(sel ? UiTheme.AccentForeground : UiTheme.TextSecondary))
-                        g.DrawString(item.Name, lf, lb, labelR, UiUtil.SfCenterEllipsis);
+                        GlassRenderer.QueueText(item.Name, lf, sel ? UiTheme.AccentForeground : UiTheme.TextSecondary, labelR,
+                            GlassRenderer.DT_CENTER | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
                 }
             });
         }
@@ -2019,11 +2190,13 @@ namespace P22Display
 
         public MonoPriorityBar()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.Opaque, true);
             SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold);
             Height = 28;
         }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
 
         public string OrderCsv
         {
@@ -2172,8 +2345,8 @@ namespace P22Display
             float ix = bx + bSz + 4.5f, iy = r.Y + (r.Height - 13f) * 0.5f;
             FluentIconDrawer.Draw(g, GetKeyIcon(key), ix, iy, 13f, locked ? UiTheme.TextDim : (dragging ? UiTheme.AccentText : UiTheme.TextSecondary));
 
-            using (var tb = new SolidBrush(tc))
-                g.DrawString(GetLabel(key), Font, tb, new RectangleF(ix + 15f, r.Y, r.Width - (ix - r.X) - 28f, r.Height), UiUtil.SfNearEllipsis);
+            GlassRenderer.QueueText(GetLabel(key), Font, tc, new RectangleF(ix + 15f, r.Y, r.Width - (ix - r.X) - 28f, r.Height),
+                GlassRenderer.DT_LEFT | GlassRenderer.DT_VCENTER | GlassRenderer.DT_SINGLELINE | GlassRenderer.DT_END_ELLIPSIS);
 
             if (!locked)
             {
