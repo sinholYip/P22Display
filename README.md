@@ -1,4 +1,4 @@
-# P22 Display v2.0
+# P22 Display v2.2.1
 
 轻量、黑白灰极简风格的 **MSI MPG CORELIQUID P22** 水冷圆形屏幕自定义控制工具，支持 **6 套表盘布局、自定义字号与排版、背景裁剪与倍速控制、WASAPI 实时音频频谱、SMTC 音乐播放联动（黑胶唱片 / 模糊封面 / 专辑图铺满）以及息屏/锁屏/全屏/夜间场景联动**。
 
@@ -28,6 +28,7 @@
   - 静态画面脏帧检测跳过冗余重绘与 JPEG 编码，仅每 `1.0s` 复发缓存 USB 帧维持硬件看门狗在线；禁用 Win11 EcoQoS 后台节流。
 - **方案库 & 纯 C# 单文件安装向导**：
   - 底部缩略图方案库打包完整表盘/排版/背景/频谱配置一键切换，默认配置高权限开机静默自启计划任务，附带纯 C# 编译的 `P22Display_Setup.exe` 与 `Uninstall.exe`。
+  - Windows 登录后立即触发静默启动。水冷屏先显示表盘，温度在传感器就绪前显示为 `--°C`。可在 `p22_status.log` 中查看首帧发送和传感器初始化的耗时，均从主窗体开始初始化时计时。
 
 ![Setup Wizard](installer/setup_preview.png)
 
@@ -73,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File .\installer\pack_setup.ps1
 
 ```text
 ├── src/
-│   ├── AssemblyInfo.cs          # 程序集版本信息 (v2.0.0.0)
+│   ├── AssemblyInfo.cs          # 程序集版本信息
 │   ├── Program.cs               # 入口、单实例控制、预览图生成器
 │   ├── ConfigAndPresets.cs      # INI 配置与方案库管理
 │   ├── SensorReader.cs          # NVML / HWiNFO64 / CPU & 内存占用传感读取

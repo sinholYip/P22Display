@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml;
 using Microsoft.Win32;
 using Windows.UI.ViewManagement;
 
@@ -97,7 +98,7 @@ namespace P22Display
         private readonly string _appDir;
         private readonly string _configPath;
         private AppConfig _config;
-        private readonly SensorReader _sensors;
+        private SensorReader _sensors;
         private readonly P22UsbClient _usb;
         private readonly FrameRenderer _renderer;
         private readonly AudioSpectrumAnalyzer _audioSpectrum;
@@ -172,7 +173,7 @@ namespace P22Display
         private string _connStatusText = "正在连接 P22 设备...";
         private bool _connStatusOk;
         private string _liveTempsText = "CPU --°C  ·  GPU --°C";
-        private string _sensorSourceText = "正在初始化传感器...";
+        private volatile string _sensorSourceText = "正在初始化传感器...";
 
         // Vinyl animation & spectrum buffer
         private readonly float[] _spectrumBuf = new float[AudioSpectrumAnalyzer.BandCount];
@@ -249,10 +250,12 @@ namespace P22Display
 
             UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
 
-            if (!previewOnly) EnsureDefaultAutoStart();
-
-            _sensors = new SensorReader(_config.CpuSensorMatch);
-            if (!previewOnly) _sensors.Initialize();
+            if (!previewOnly)
+            {
+                var sensors = new SensorReader(_config.CpuSensorMatch);
+                if (startMinimized) ThreadPool.QueueUserWorkItem(_ => InitializeSensors(sensors));
+                else InitializeSensors(sensors);
+            }
             _usb = new P22UsbClient();
             _renderer = new FrameRenderer(_config);
             _automation = new AutomationEngine();
@@ -263,11 +266,6 @@ namespace P22Display
                 _audioSpectrum.Configure(_config.AudioSpectrumEnabled, _config.SpectrumSensitivity);
                 _mediaMonitor = new MediaMonitor();
                 _mediaMonitor.SetOnlyAudioApps(_config.MusicOnlyAudioApps);
-
-                WriteDiagLog("Startup(v2.2) | NVML=" + _sensors.NvmlReady +
-                    " | HWiNFO=" + _sensors.HwInfoReady + " (count=" + _sensors.HwInfoSensorCount + ")" +
-                    " | CPU=" + (_sensors.MatchedCpuSensor ?? "none") +
-                    " | GPU=" + (_sensors.MatchedGpuSensor ?? "none"));
             }
 
             InitializeWindow();
@@ -328,7 +326,34 @@ namespace P22Display
                     Name = "P22UsbWorker"
                 };
                 _workerThread.Start();
+                EnsureDefaultAutoStart();
             }
+        }
+
+        private void InitializeSensors(SensorReader sensors)
+        {
+            // Keep the reader private until native initialization has finished. USB can already send the dial.
+            try { sensors.Initialize(); }
+            catch (Exception ex) { WriteDiagLog("Sensor initialization failed: " + ex.Message); }
+            lock (_lock)
+            {
+                if (_disposing) { sensors.Dispose(); return; }
+                _sensors = sensors;
+                _lastSensorRetryMs = _monoClock.ElapsedMilliseconds;
+                UpdateSensorSource();
+                WriteDiagLog("Sensors +" + _lastSensorRetryMs + " ms | NVML=" + sensors.NvmlReady +
+                    " | HWiNFO=" + sensors.HwInfoReady + " (count=" + sensors.HwInfoSensorCount + ")" +
+                    " | CPU=" + (sensors.MatchedCpuSensor ?? "none") +
+                    " | GPU=" + (sensors.MatchedGpuSensor ?? "none"));
+            }
+            if (_startMinimized) TriggerFramePush();
+        }
+
+        private void UpdateSensorSource()
+        {
+            string cpu = string.IsNullOrEmpty(_sensors.MatchedCpuSensor) ? "CPU未检测" : _sensors.MatchedCpuSensor;
+            string gpu = string.IsNullOrEmpty(_sensors.MatchedGpuSensor) ? "GPU未检测" : _sensors.MatchedGpuSensor;
+            _sensorSourceText = cpu + " · " + gpu;
         }
 
         public void SelectTabForPreview(int tabIndex)
@@ -2066,7 +2091,6 @@ namespace P22Display
                 _togSleepMode.Checked = _config.SleepMode != 0;
                 _togMinToTray.Checked = _config.MinimizeToTray;
                 _togAntiBurnIn.Checked = _config.AntiBurnIn;
-                _togAutoStart.Checked = !_previewOnly && IsAutoStartEnabled();
                 _ddFont.SelectedItem = _config.FontFamily;
 
                 _chipTime.SwatchColor = AppConfig.ParseColor(_config.TimeColor, Color.White);
@@ -2152,13 +2176,6 @@ namespace P22Display
                 _lblNightBrightVal.Text = _config.NightBrightness + "%";
 
                 UpdateScreenButtonVisual();
-
-                if (!_previewOnly)
-                {
-                    string cpuSrc = string.IsNullOrEmpty(_sensors.MatchedCpuSensor) ? "CPU未检测" : _sensors.MatchedCpuSensor;
-                    string gpuSrc = string.IsNullOrEmpty(_sensors.MatchedGpuSensor) ? "GPU未检测" : _sensors.MatchedGpuSensor;
-                    _sensorSourceText = cpuSrc + " · " + gpuSrc;
-                }
             }
             finally { _updatingUi = false; }
         }
@@ -2454,11 +2471,12 @@ namespace P22Display
                         WriteDiagLog("System resumed from sleep: refreshing USB connection");
                     }
 
-                    if ((!_sensors.HwInfoReady || !_sensors.NvmlReady) && _sensorRetryCount < 6 && (monoMs - _lastSensorRetryMs) >= 10000)
+                    if (_sensors != null && (!_sensors.HwInfoReady || !_sensors.NvmlReady) && _sensorRetryCount < 6 && (monoMs - _lastSensorRetryMs) >= 10000)
                     {
                         _lastSensorRetryMs = monoMs;
                         _sensorRetryCount++;
                         _sensors.Initialize();
+                        UpdateSensorSource();
                     }
 
                     bool forceMusic;
@@ -2473,7 +2491,7 @@ namespace P22Display
                         ? Math.Max(450, eff.RefreshMs)
                         : Math.Max(150, eff.RefreshMs - 80);
 
-                    if ((monoMs - _lastSensorReadMs) >= sensorMinInterval)
+                    if (_sensors != null && (monoMs - _lastSensorReadMs) >= sensorMinInterval)
                     {
                         _lastData = _sensors.Read();
                         _lastSensorReadMs = monoMs;
@@ -2573,7 +2591,12 @@ namespace P22Display
                             int jpgLen;
                             byte[] jpgBuf = _renderer.EncodeJpegToBuffer(canvas, out jpgLen, dynamicFrame);
                             sendOk = _usb.SendFrame(jpgBuf, jpgLen, effScreenOn ? effBrightness : 0, eff.SleepMode);
-                            if (sendOk) { _lastFrameKey = frameKey; _lastUsbPushMs = monoMs; }
+                            if (sendOk)
+                            {
+                                if (_lastUsbPushMs < 0) WriteDiagLog("First USB frame +" + _monoClock.ElapsedMilliseconds + " ms");
+                                _lastFrameKey = frameKey;
+                                _lastUsbPushMs = monoMs;
+                            }
                             else if ((monoMs - _lastUsbErrLogMs) >= 10000)
                             {
                                 _lastUsbErrLogMs = monoMs;
@@ -2853,59 +2876,76 @@ namespace P22Display
             Application.Exit();
         }
 
-        private bool IsAutoStartEnabled()
+        private static XmlElement ReadAutoStartTask()
         {
-            try
+            var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN \"" + TaskName + "\" /XML")
             {
-                var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN \"" + TaskName + "\"") { CreateNoWindow = true, UseShellExecute = false };
-                using (var p = Process.Start(psi)) { p.WaitForExit(3000); return p.ExitCode == 0; }
+                CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.Default
+            };
+            using (var p = Process.Start(psi))
+            {
+                var output = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(3000)) throw new TimeoutException("AutoStart query timed out");
+                if (p.ExitCode != 0) return null;
+                var doc = new XmlDocument { XmlResolver = null };
+                doc.LoadXml(output.Result);
+                return doc.DocumentElement;
             }
-            catch { return false; }
+        }
+
+        private static bool IsAutoStartEnabled(XmlElement task)
+        {
+            if (task == null) return false;
+            XmlElement trigger = task["Triggers"]["LogonTrigger"];
+            return trigger != null && !IsDisabled(trigger) && !IsDisabled(task["Settings"]);
+        }
+
+        private static bool IsDisabled(XmlElement element)
+        {
+            return element != null && element["Enabled"] != null && element["Enabled"].InnerText == "false";
+        }
+
+        private static bool NeedsAutoStartUpgrade(XmlElement task, string exePath)
+        {
+            // Windows may omit a zero delay. ExecutionTimeLimit is independent of the logon trigger.
+            XmlElement delay = task["Triggers"]["LogonTrigger"]["Delay"];
+            XmlElement exec = task["Actions"]["Exec"];
+            XmlElement limit = task["Settings"]["ExecutionTimeLimit"];
+            return (delay != null && delay.InnerText == "PT3S") ||
+                limit == null || limit.InnerText != "PT0S" ||
+                exec == null || exec["Arguments"] == null || exec["Arguments"].InnerText != "--minimized" ||
+                exec["Command"] == null || !string.Equals(exec["Command"].InnerText, exePath, StringComparison.OrdinalIgnoreCase) ||
+                exec["WorkingDirectory"] == null || !string.Equals(exec["WorkingDirectory"].InnerText, Path.GetDirectoryName(exePath), StringComparison.OrdinalIgnoreCase);
         }
 
         private void EnsureDefaultAutoStart()
         {
-            if (!_config.AutoStartInitialized)
-            {
-                if (!IsAutoStartEnabled()) { CreateAutoStartTaskXml(); WriteDiagLog("AutoStart enabled by default on first run"); }
-                else UpgradeAutoStartTaskIfNeeded();
-                _config.AutoStartInitialized = true;
-                _config.Save(_configPath);
-            }
-            else UpgradeAutoStartTaskIfNeeded();
-        }
-
-        private void UpgradeAutoStartTaskIfNeeded()
-        {
             try
             {
-                var psi = new ProcessStartInfo("schtasks.exe", "/Query /TN \"" + TaskName + "\" /XML")
+                XmlElement task = ReadAutoStartTask();
+                bool enabled = IsAutoStartEnabled(task);
+                if ((task == null && !_config.AutoStartInitialized) ||
+                    (enabled && NeedsAutoStartUpgrade(task, Application.ExecutablePath)))
                 {
-                    CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
-                };
-                using (var p = Process.Start(psi))
-                {
-                    string xml = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(3000);
-                    if (p.ExitCode == 0 && !string.IsNullOrEmpty(xml))
+                    if (CreateAutoStartTaskXml())
                     {
-                        string curExe = Application.ExecutablePath;
-                        bool needsUpgrade = xml.IndexOf("--minimized", StringComparison.OrdinalIgnoreCase) < 0 ||
-                                            xml.IndexOf("PT0S", StringComparison.OrdinalIgnoreCase) < 0 ||
-                                            xml.IndexOf("<Delay>", StringComparison.OrdinalIgnoreCase) < 0 ||
-                                            xml.IndexOf(curExe, StringComparison.OrdinalIgnoreCase) < 0;
-                        if (needsUpgrade)
-                        {
-                            CreateAutoStartTaskXml();
-                            WriteDiagLog("AutoStart task upgraded (PT0S + --minimized + 3s delay + WorkingDirectory)");
-                        }
+                        enabled = true;
+                        WriteDiagLog("AutoStart configured for immediate logon");
                     }
+                    else WriteDiagLog("AutoStart registration failed");
+                }
+                UpdateAutoStartToggle(enabled);
+                if (!_config.AutoStartInitialized)
+                {
+                    _config.AutoStartInitialized = true;
+                    _config.Save(_configPath);
                 }
             }
-            catch { }
+            catch (Exception ex) { WriteDiagLog("AutoStart check failed: " + ex.Message); }
         }
 
-        private void CreateAutoStartTaskXml()
+        private bool CreateAutoStartTaskXml()
         {
             string exePath = Application.ExecutablePath;
             string workDir = Path.GetDirectoryName(exePath) ?? _appDir;
@@ -2923,7 +2963,6 @@ namespace P22Display
                 "    <LogonTrigger>\r\n" +
                 "      <Enabled>true</Enabled>\r\n" +
                 "      <UserId>" + userSid + "</UserId>\r\n" +
-                "      <Delay>PT3S</Delay>\r\n" +
                 "    </LogonTrigger>\r\n" +
                 "  </Triggers>\r\n" +
                 "  <Principals>\r\n" +
@@ -2962,7 +3001,7 @@ namespace P22Display
             {
                 File.WriteAllText(tmpXml, xml, Encoding.Unicode);
                 var psi = new ProcessStartInfo("schtasks.exe", "/Create /TN \"" + TaskName + "\" /XML \"" + tmpXml + "\" /F") { CreateNoWindow = true, UseShellExecute = false };
-                using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
+                using (var p = Process.Start(psi)) { return p.WaitForExit(5000) && p.ExitCode == 0; }
             }
             finally { try { if (File.Exists(tmpXml)) File.Delete(tmpXml); } catch { } }
         }
@@ -2980,9 +3019,15 @@ namespace P22Display
             }
             catch { }
 
+            try { UpdateAutoStartToggle(IsAutoStartEnabled(ReadAutoStartTask())); }
+            catch (Exception ex) { WriteDiagLog("AutoStart query failed: " + ex.Message); }
+        }
+
+        private void UpdateAutoStartToggle(bool enabled)
+        {
             _updatingUi = true;
-            _togAutoStart.Checked = IsAutoStartEnabled();
-            _updatingUi = false;
+            try { _togAutoStart.Checked = enabled; }
+            finally { _updatingUi = false; }
         }
 
         private void WriteDiagLog(string line)
