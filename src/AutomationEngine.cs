@@ -81,10 +81,17 @@ namespace P22Display
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
         [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLengthW(IntPtr hWnd);
+        [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int pquns);
+
+        private const int GWL_STYLE = -16;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
 
         [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
@@ -104,6 +111,7 @@ namespace P22Display
         private readonly object _pollLock = new object();
         private uint _activeGamePid;
         private bool _activeGameIsRecognized;
+        private long _unrecognizedLastFsMs;
 
         public volatile bool IsSessionLocked;
         public volatile bool IsDisplayOff;
@@ -122,6 +130,7 @@ namespace P22Display
             "starrail", "zenlesszonezero", "narakabladepoint", "naraka", "deltaforce",
             "df_client", "deltaforceclient-win64-shipping", "crossfire", "cfhd", "dnf",
             "yysls", "wherewindsmeet", "jx3client", "nsh", "wuxia_client", "qqspeed",
+            "yirenzhixia", "wutheringwaves", "client-win64-shipping", "uagame", "infinitynikki",
             "deadlock", "project8", "marvel-win64-shipping", "discovery", "fragpunk",
             "strinova", "supervive", "oncehuman", "snowbreak", "nikke",
             // AAA / Singleplayer / Co-op
@@ -217,6 +226,7 @@ namespace P22Display
         {
             _activeGamePid = 0;
             _activeGameIsRecognized = false;
+            _unrecognizedLastFsMs = 0;
             IsGameRunning = false;
             ActiveGameName = "";
             _lastProcessScanMs = -10000;
@@ -233,15 +243,19 @@ namespace P22Display
         private bool PollFullscreenLocked(bool monitorGameProcess)
         {
             bool fs = false;
+            bool fgIsGameEngine = false;
+            bool fgIsNonGameClass = false;
+            bool fgHasCaption = false;
             uint fgPid = 0;
             string fgApp = "";
+            string fgClass = "";
             Rectangle monRect = Rectangle.Empty;
 
             // 1. Passive foreground fullscreen check (zero OpenProcess!)
             try
             {
                 IntPtr fg = GetForegroundWindow();
-                if (fg != IntPtr.Zero && IsWindowVisible(fg))
+                if (fg != IntPtr.Zero && IsWindowVisible(fg) && !IsIconic(fg))
                 {
                     uint pid;
                     GetWindowThreadProcessId(fg, out pid);
@@ -249,11 +263,15 @@ namespace P22Display
                     {
                         var sb = new StringBuilder(128);
                         GetClassName(fg, sb, sb.Capacity);
-                        string cls = sb.ToString();
+                        fgClass = sb.ToString();
+                        fgIsNonGameClass = IsNonGameWindowClass(fgClass);
+                        fgIsGameEngine = IsGameEngineWindowClass(fgClass);
 
-                        if (cls != "Progman" && cls != "WorkerW" && cls != "Shell_TrayWnd" &&
-                            cls != "Shell_SecondaryTrayWnd" && cls != "Windows.UI.Core.CoreWindow")
+                        if (!fgIsNonGameClass)
                         {
+                            int style = GetWindowLongW(fg, GWL_STYLE);
+                            fgHasCaption = (style & WS_CAPTION) == WS_CAPTION;
+
                             RECT wr;
                             if (GetWindowRect(fg, out wr))
                             {
@@ -304,15 +322,22 @@ namespace P22Display
                 if (snap.TryGetValue(fgPid, out nm)) fgApp = nm;
             }
 
+            // Never report excluded non-game software (browsers, Electron/Qt/WPF apps, chat, system tools) as game fullscreen
+            bool fgExcluded = IsExcludedNonGameProcess(fgApp);
+            if (fs && (fgExcluded || fgIsNonGameClass))
+                fs = false;
+
             IsFullscreenActive = fs;
-            FullscreenAppName = fgApp;
-            FullscreenMonitorRect = monRect;
+            FullscreenAppName = fs ? fgApp : "";
+            FullscreenMonitorRect = fs ? monRect : Rectangle.Empty;
 
             if (!monitorGameProcess)
             {
                 ClearGameStateLocked();
                 return fs;
             }
+
+            long nowMs = _scanClock.ElapsedMilliseconds;
 
             // 2. Verify latched game PID purely via snapshot (handles PID reuse + anti-cheat with ZERO OpenProcess!)
             if (_activeGamePid != 0)
@@ -322,24 +347,42 @@ namespace P22Display
                              snap.TryGetValue(_activeGamePid, out curName) &&
                              curName.Equals(ActiveGameName, StringComparison.OrdinalIgnoreCase);
                 if (!alive)
-                    ClearGameStateLocked();
-            }
-
-            // 3. Fullscreen non-excluded app latch (covers standalone/indie games installed anywhere)
-            if (fs && fgPid != 0 && !IsExcludedNonGameProcess(fgApp))
-            {
-                bool fgRecognized = IsRecognizedGameName(fgApp);
-                if (_activeGamePid == 0 || (_activeGamePid != fgPid && (!_activeGameIsRecognized || fgRecognized)))
                 {
-                    _activeGamePid = fgPid;
-                    _activeGameIsRecognized = fgRecognized;
-                    ActiveGameName = fgApp;
-                    IsGameRunning = true;
-                    return fs;
+                    ClearGameStateLocked();
+                }
+                else if (!_activeGameIsRecognized)
+                {
+                    // Tier-2 (unrecognized D3D fullscreen app): NEVER latch forever after exiting fullscreen!
+                    if (fs && fgPid == _activeGamePid)
+                        _unrecognizedLastFsMs = nowMs;
+                    else if (nowMs - _unrecognizedLastFsMs > 4000)
+                        ClearGameStateLocked();
                 }
             }
 
-            // Keep latched game rock-solid until its process exits!
+            // 3. Foreground game promotion:
+            //    - Tier 1 (high confidence): known game exe / Steam game / genuine Game Engine window class (Unity, Unreal, Riot, Rockstar, Blizzard, Source, etc.)
+            //    - Tier 2 (strict D3D fallback): Windows DWM explicitly reports QUNS_RUNNING_D3D_FULL_SCREEN (and not a desktop framework/caption window)
+            if (fs && fgPid != 0 && !fgExcluded && !fgIsNonGameClass)
+            {
+                bool fgRecognized = IsRecognizedGameName(fgApp) || fgIsGameEngine;
+                bool fgD3dFullscreen = !fgRecognized && !fgHasCaption && IsWindowsD3dFullscreen();
+
+                if (fgRecognized || fgD3dFullscreen)
+                {
+                    if (_activeGamePid == 0 || (_activeGamePid != fgPid && (!_activeGameIsRecognized || fgRecognized)))
+                    {
+                        _activeGamePid = fgPid;
+                        _activeGameIsRecognized = fgRecognized;
+                        _unrecognizedLastFsMs = nowMs;
+                        ActiveGameName = fgApp;
+                        IsGameRunning = true;
+                        return fs;
+                    }
+                }
+            }
+
+            // Keep latched high-confidence game rock-solid until its process exits!
             if (_activeGamePid != 0)
             {
                 IsGameRunning = true;
@@ -347,7 +390,6 @@ namespace P22Display
             }
 
             // 4. Periodic zero-touch scan of running processes with visible windows (works for windowed/borderless games!)
-            long nowMs = _scanClock.ElapsedMilliseconds;
             if (nowMs - _lastProcessScanMs >= 1200)
             {
                 _lastProcessScanMs = nowMs;
@@ -358,6 +400,7 @@ namespace P22Display
                 {
                     _activeGamePid = foundPid;
                     _activeGameIsRecognized = true;
+                    _unrecognizedLastFsMs = nowMs;
                     ActiveGameName = foundName;
                     IsGameRunning = true;
                 }
@@ -366,16 +409,30 @@ namespace P22Display
             return fs;
         }
 
+        private static bool IsWindowsD3dFullscreen()
+        {
+            try
+            {
+                int state;
+                if (SHQueryUserNotificationState(out state) == 0)
+                    return state == QUNS_RUNNING_D3D_FULL_SCREEN;
+            }
+            catch { }
+            return false;
+        }
+
         private bool TryFindRunningGameFromSnapshot(Dictionary<uint, string> snap, out uint matchedPid, out string matchedName)
         {
             matchedPid = 0;
             matchedName = "";
             if (snap == null || snap.Count == 0) return false;
 
-            // Collect PIDs that own a visible top-level window (skips headless background helpers)
+            // Collect PIDs that own a visible top-level window (plus note any pure Game Engine window class like UnityWndClass / UnrealWindow!)
             var windowedPids = new HashSet<uint>();
+            var engineGamePids = new HashSet<uint>();
             try
             {
+                var clsBuf = new StringBuilder(128);
                 EnumWindows((hWnd, lParam) =>
                 {
                     if (!IsWindowVisible(hWnd)) return true;
@@ -385,13 +442,27 @@ namespace P22Display
                     GetWindowThreadProcessId(hWnd, out pid);
                     if (pid == 0 || pid == _myPid) return true;
 
-                    bool hasTitle = GetWindowTextLengthW(hWnd) > 0;
-                    if (!hasTitle)
+                    clsBuf.Length = 0;
+                    GetClassName(hWnd, clsBuf, clsBuf.Capacity);
+                    string cls = clsBuf.ToString();
+                    if (IsNonGameWindowClass(cls)) return true;
+
+                    RECT r;
+                    bool hasRect = GetWindowRect(hWnd, out r);
+                    int rw = hasRect ? (r.Right - r.Left) : 0;
+                    int rh = hasRect ? (r.Bottom - r.Top) : 0;
+
+                    if (IsGameEngineWindowClass(cls) && rw >= 640 && rh >= 360)
                     {
-                        RECT r;
-                        if (!GetWindowRect(hWnd, out r) || (r.Right - r.Left) < 400 || (r.Bottom - r.Top) < 300)
-                            return true;
+                        windowedPids.Add(pid);
+                        engineGamePids.Add(pid);
+                        return true;
                     }
+
+                    bool hasTitle = GetWindowTextLengthW(hWnd) > 0;
+                    if (!hasTitle && (rw < 400 || rh < 300))
+                        return true;
+
                     windowedPids.Add(pid);
                     return true;
                 }, IntPtr.Zero);
@@ -403,13 +474,73 @@ namespace P22Display
                 string procName;
                 if (!snap.TryGetValue(pid, out procName) || string.IsNullOrEmpty(procName)) continue;
                 if (IsExcludedNonGameProcess(procName)) continue;
-                if (IsRecognizedGameName(procName))
+                if (IsRecognizedGameName(procName) || engineGamePids.Contains(pid))
                 {
                     matchedPid = pid;
                     matchedName = procName;
                     return true;
                 }
             }
+            return false;
+        }
+
+        /// <summary>
+        /// Pure game engine Win32 window classes (100% passive GetClassName — detects windowed & borderless Unity/Unreal/Riot/Rockstar/Blizzard/Source games without false positives).
+        /// </summary>
+        private static bool IsGameEngineWindowClass(string cls)
+        {
+            if (string.IsNullOrEmpty(cls)) return false;
+            return cls.Equals("UnityWndClass", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("UnrealWindow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("LaunchUnrealUWindowsClient", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("RiotWindowClass", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("grcWindow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("sgaWindow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("GxWindowClass", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("GxWindowClassD3d", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("TankWindowClass", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("Valve001", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("Respawn001", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("CryENGINE", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("Frostbite", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("Direct3DWindowClass", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("D3DProxyWindow", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("LWJGL", StringComparison.OrdinalIgnoreCase) ||
+                   cls.Equals("Godot_Engine", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Desktop UI frameworks, browsers, Electron, Qt, WPF, WinForms, Tauri, WinUI/UWP, and Windows shell classes — NEVER a game.
+        /// </summary>
+        private static bool IsNonGameWindowClass(string cls)
+        {
+            if (string.IsNullOrEmpty(cls)) return true;
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" ||
+                cls == "Shell_SecondaryTrayWnd" || cls == "Windows.UI.Core.CoreWindow" ||
+                cls == "ApplicationFrameWindow" || cls == "WinUIDesktopWin32WindowClass" ||
+                cls == "XamlExplorerHostIslandWindow" || cls == "TaskManagerWindow" ||
+                cls == "CabinetWClass" || cls == "ExploreWClass" || cls == "ConsoleWindowClass" ||
+                cls == "CASCADIA_HOSTING_WINDOW_CLASS" || cls == "#32770" || cls == "TXGuiFoundation" ||
+                cls == "MozillaWindowClass" || cls == "Notepad" || cls == "OpusApp" ||
+                cls == "XLMAIN" || cls == "PPTFrameClass" || cls == "ThumbnailDeviceHelperWnd" ||
+                cls == "MultitaskingViewFrame" || cls == "ForegroundStaging" || cls == "ImmersiveLauncher")
+                return true;
+
+            if (cls.StartsWith("Chrome_WidgetWin_", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("HwndWrapper[", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("WindowsForms10.", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Qt5", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Qt6", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Tao ", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("WRY", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("WeChat", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Weixin", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("AVL_AVView", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Afx:", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("wxWindow", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("SunAwt", StringComparison.OrdinalIgnoreCase))
+                return true;
+
             return false;
         }
 
@@ -462,10 +593,19 @@ namespace P22Display
             string s = (procName ?? "").ToLowerInvariant();
             if (string.IsNullOrEmpty(s)) return true;
 
-            // Exclude Windows system apps, browsers, media players, chat/office/dev/remote-desktop/creative apps
+            // Exclude Windows system apps, browsers, AI/dev/proxy/hardware tools, media players, chat/office/remote-desktop/creative apps
             if (s.Contains("chrome") || s.Contains("msedge") || s.Contains("firefox") ||
                 s.Contains("brave") || s.Contains("opera") || s.Contains("vivaldi") ||
-                s.Contains("browser") || s == "explorer" || s == "mstsc" ||
+                s.Contains("browser") || s.Contains("webview") || s.Contains("clash") ||
+                s.Contains("v2ray") || s.Contains("mihomo") || s.Contains("nekoray") ||
+                s.Contains("obs-") || s.Contains("githubdesktop") || s.Contains("antigravity") ||
+                s.Contains("chatgpt") || s.Contains("codex") || s.Contains("claude") ||
+                s.Contains("cursor") || s.Contains("windsurf") || s.Contains("trae") ||
+                s.Contains("daft") || s.Contains("powertoys") || s.Contains("msicenter") ||
+                s.Contains("msi_center") || s.Contains("armourycrate") || s.Contains("lghub") ||
+                s.Contains("afterburner") || s.Contains("hwinfo") || s.Contains("fancontrol") ||
+                s == "explorer" || s == "mstsc" || s == "phoneexperiencehost" || s == "textinputhost" ||
+                s == "widgets" || s == "widgetservice" || s == "crossdeviceresume" ||
                 s == "lockapp" || s == "searchhost" || s == "taskmgr" || s == "shellexperiencehost" ||
                 s == "startmenuexperiencehost" || s == "applicationframehost" || s == "systemsettings" ||
                 s == "dwm" || s == "csrss" || s == "svchost" || s == "conhost" || s == "dllhost" ||
@@ -473,18 +613,21 @@ namespace P22Display
                 s.StartsWith("potplayer") || s == "vlc" || s == "mpv" || s == "kodi" ||
                 s.StartsWith("mpc-hc") || s.StartsWith("mpc-be") || s == "wmplayer" ||
                 s == "video.ui" || s == "microsoft.media.player" || s == "plex" || s == "jellyfin" ||
-                s == "bilibili" || s == "douyin" || s == "qqlive" || s == "iqiyi" || s == "youku" ||
-                s == "zoom" || s == "teams" || s == "wemeet" || s == "wemeetapp" ||
+                s == "bilibili" || s == "douyin" || s == "douyu" || s == "huya" || s == "qqlive" || s == "iqiyi" || s == "youku" ||
+                s == "zoom" || s == "teams" || s == "wemeet" || s == "wemeetapp" || s == "kook" || s == "yy" ||
                 s == "todesk" || s == "sunloginclient" || s == "parsec" || s == "moonlight" ||
                 s == "rustdesk" || s == "anydesk" || s == "teamviewer" || s == "vmware" || s == "virtualbox" ||
                 s == "photos" || s == "acrobat" || s == "foxitpdfreader" || s == "sumatrapdf" ||
-                s == "photoshop" || s == "premiere" || s == "resolve" || s == "snipaste" || s == "sharex" || s == "pixpin" ||
+                s == "photoshop" || s == "premiere" || s == "resolve" || s == "jianyingpro" || s == "capcut" ||
+                s == "snipaste" || s == "sharex" || s == "pixpin" || s == "honeyview" || s == "bandiview" ||
+                s == "notion" || s == "obsidian" || s == "xmind" || s == "everything" || s == "utools" || s == "quicker" ||
+                s == "thunder" || s == "baidunetdisk" || s == "quark" || s == "aliyundrive" ||
                 s == "gameoverlayui" || s == "gamebar" || s == "rtss" || s == "overwolf" ||
-                s == "nvidia share" || s == "nvcontainer" || s == "geforceexperience" ||
+                s == "nvidia share" || s == "nvcontainer" || s == "geforceexperience" || s == "nvidia app" ||
                 s == "p22display" || s == "code" || s == "devenv" || s == "idea64" ||
                 s == "wechat" || s == "weixin" || s == "qq" || s == "tim" || s == "discord" ||
                 s == "telegram" || s == "dingtalk" || s == "feishu" ||
-                s == "cloudmusic" || s == "qqmusic" || s == "spotify" || s == "kugou" ||
+                s == "cloudmusic" || s == "qqmusic" || s == "spotify" || s == "kugou" || s == "kuwo" || s == "applemusic" ||
                 s == "winword" || s == "excel" || s == "powerpnt" || s == "wps" ||
                 s == "notepad" || s == "notepad++" || s == "windowsterminal" || s == "powershell" || s == "cmd")
                 return true;

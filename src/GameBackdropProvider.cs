@@ -185,6 +185,44 @@ namespace P22Display
             catch { return null; }
         }
 
+        // Non-game Steam apps (utilities, capture tools, creative software, runtimes, benchmarks) — NEVER index as games!
+        private static readonly HashSet<string> NonGameSteamAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "1905180", // OBS Studio
+            "431960",  // Wallpaper Engine
+            "993090",  // Lossless Scaling
+            "629520",  // Soundpad
+            "365670",  // Blender
+            "431730",  // Aseprite
+            "1325860", // VTube Studio
+            "223850",  // 3DMark
+            "1366800", // Crosshair X
+            "388080",  // Borderless Gaming
+            "966610",  // FPS Monitor
+            "250820",  // SteamVR
+            "1068820", // OVR Toolkit
+            "382110",  // Virtual Desktop
+            "228980",  // Steamworks Common Redistributables
+            "227260",  // DisplayFusion
+            "400040",  // ShareX
+            "1757300", // Desktop+
+            "1070560", "1391110", "1628350", "1493710", "1887720", "2348590", "1007"
+        };
+
+        private static bool IsNonGameSteamInstallDir(string installDir)
+        {
+            if (string.IsNullOrEmpty(installDir)) return true;
+            string s = installDir.ToLowerInvariant();
+            return s.Contains("obs studio") || s.Contains("wallpaper_engine") || s.Contains("wallpaper engine") ||
+                   s.Contains("lossless scaling") || s.Contains("soundpad") || s.Contains("blender") ||
+                   s.Contains("aseprite") || s.Contains("vtube studio") || s.Contains("3dmark") ||
+                   s.Contains("crosshair") || s.Contains("borderless gaming") || s.Contains("fps monitor") ||
+                   s.Contains("steamvr") || s.Contains("steamworks") || s.Contains("proton") ||
+                   s.Contains("sharex") || s.Contains("krita") || s.Contains("displayfusion") ||
+                   s.Contains("virtual desktop") || s.Contains("ovr toolkit") || s.Contains("translucenttb") ||
+                   s.Contains("magpie") || s.Contains("lively") || s.Contains("driver booster");
+        }
+
         private static void EnsureSteamIndex()
         {
             if (_steamIndexBuilt) return;
@@ -248,7 +286,10 @@ namespace P22Display
                                 if (!mId.Success || !mDir.Success) continue;
 
                                 string appId = mId.Groups[1].Value;
-                                string gameDir = Path.Combine(commonDir, mDir.Groups[1].Value);
+                                string installDir = mDir.Groups[1].Value;
+                                if (NonGameSteamAppIds.Contains(appId) || IsNonGameSteamInstallDir(installDir)) continue;
+
+                                string gameDir = Path.Combine(commonDir, installDir);
                                 if (!Directory.Exists(gameDir)) continue;
 
                                 IndexExesShallow(gameDir, 0, 3, appId, libRoot, map);
@@ -279,11 +320,20 @@ namespace P22Display
                         low.Contains("battleye") || low.Contains("launcher") || low.Contains("updater") ||
                         low.Contains("prereq") || low.Contains("bugreport") || low.Contains("dedicated") ||
                         low.Contains("qtwebengine") || low.Contains("physx") || low.Contains("openal") ||
+                        low.Contains("installer") || low.Contains("vulkanrt") || low.Contains("checkenv") ||
+                        low.Contains("resourcecompiler") || low.Contains("resourcecopy") || low.Contains("resourceinfo") ||
+                        low.Contains("dmxconvert") || low.Contains("source1import") || low.Contains("vconsole") ||
+                        low.Contains("import_map") || low.Contains("build_econ") || low.Contains("cs_mdl_import") ||
+                        low.Contains("inject-helper") || low.Contains("get-graphics-offsets") || low.Contains("obs-") ||
+                        low.Contains("socialclub") || low.Contains("uplay") || low.Contains("activationui") ||
+                        low.EndsWith("_be") || low == "csgocfg" || low == "vrad3" || low == "vvis" || low == "vbsp" ||
                         low == "node" || low == "python" || low == "pythonw" || low == "java" || low == "javaw" ||
                         low == "dotnet" || low == "ffmpeg" || low == "ffprobe" || low == "7z" || low == "7za" ||
                         low == "adb" || low == "git" || low == "bash" || low == "curl" || low == "wget" ||
                         low == "oalinst" || low == "server" || low == "editor" || low == "steamcmd" ||
-                        low == "wallpaper32" || low == "wallpaper64" || low == "ui32" ||
+                        low == "helper" || low == "service" || low == "daemon" || low == "agent" || low == "client" ||
+                        low == "app" || low == "main" || low == "browser" || low == "viewer" || low == "player" ||
+                        low == "wallpaper32" || low == "wallpaper64" || low == "ui32" || low == "obs64" || low == "obs32" ||
                         low == "losslessscaling" || low == "soundpad" || low == "crosshairx" || low == "3dmark")
                         continue;
 
@@ -298,9 +348,10 @@ namespace P22Display
                     foreach (string sub in Directory.GetDirectories(dir))
                     {
                         string subName = Path.GetFileName(sub).ToLowerInvariant();
-                        if (subName == "_commonredist" || subName == "redist" || subName == "directx" ||
-                            subName == "vcredist" || subName == "easyanticheat" || subName == "battleye" ||
-                            subName == "crashreportclient" || subName == "locales" || subName == "logs")
+                        if (subName == "_commonredist" || subName == "redist" || subName == "redistributables" ||
+                            subName == "directx" || subName == "vcredist" || subName == "easyanticheat" ||
+                            subName == "battleye" || subName == "crashreportclient" || subName == "locales" ||
+                            subName == "logs" || subName == "import_scripts" || subName == "win-capture")
                             continue;
                         IndexExesShallow(sub, depth + 1, maxDepth, appId, libRoot, map);
                     }
