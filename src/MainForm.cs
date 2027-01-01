@@ -65,14 +65,13 @@ namespace P22Display
         {
             new Rectangle(16, 634, 118, 30),
             new Rectangle(142, 634, 118, 30),
-            new Rectangle(16, 670, 118, 30),
-            new Rectangle(142, 670, 118, 30)
+            new Rectangle(16, 670, 244, 30)
         };
 
         private static readonly string[] NavTitles = { "基础显示", "表盘排版", "背景与音频", "音乐与联动" };
         private static readonly FluentIcon[] NavIcons = { FluentIcon.Display, FluentIcon.Dial, FluentIcon.Media, FluentIcon.Music };
-        private static readonly string[] UtilTitles = { "打开配置", "方案目录", "隐藏托盘", "完全退出" };
-        private static readonly FluentIcon[] UtilIcons = { FluentIcon.Document, FluentIcon.Folder, FluentIcon.Hide, FluentIcon.Exit };
+        private static readonly string[] UtilTitles = { "打开配置", "方案目录", "完全退出" };
+        private static readonly FluentIcon[] UtilIcons = { FluentIcon.Document, FluentIcon.Folder, FluentIcon.Exit };
 
         [StructLayout(LayoutKind.Sequential)]
         private struct BITMAPINFOHEADER
@@ -788,18 +787,18 @@ namespace P22Display
                 }
             }
 
-            // 6. Bottom Utility Strip (2x2 glass buttons)
+            // 6. Bottom Utility Strip (打开配置 / 方案目录 + 全宽完全退出；点击右上角 × 自动收回托盘)
             if (clip.IntersectsWith(new Rectangle(20, 621, SidebarW - 40, 3)))
             {
                 using (var divP = new Pen(dividerCol, 1f))
                     g.DrawLine(divP, 20, 622, SidebarW - 20, 622);
             }
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < UtilBtnRects.Length; i++)
             {
                 if (clip.IntersectsWith(UtilBtnRects[i]))
                     DrawGlassButton(g, UtilBtnRects[i], UtilTitles[i], UtilIcons[i],
-                        _hoverZone == 20 + i, _pressedZone == 20 + i, i == 3, Color.Empty, glassPrimary, glassSecondary, dark);
+                        _hoverZone == 20 + i, _pressedZone == 20 + i, i == 2, Color.Empty, glassPrimary, glassSecondary, dark);
             }
         }
 
@@ -1074,8 +1073,7 @@ namespace P22Display
             }
             else if (zone == 20) { try { Process.Start("notepad.exe", _configPath); } catch { } }
             else if (zone == 21) { try { Process.Start("explorer.exe", PresetManager.GetPresetsDir(_appDir)); } catch { } }
-            else if (zone == 22) { Hide(); }
-            else if (zone == 23) { ExitApplication(); }
+            else if (zone == 22) { ExitApplication(); }
         }
 
         private static Rectangle GetGlassZoneRect(int zone)
@@ -1085,7 +1083,7 @@ namespace P22Display
             if (zone == 2) return BtnScreenRect;
             if (zone == 3) return BtnRotRect;
             if (zone >= 10 && zone <= 13) return NavItemRects[zone - 10];
-            if (zone >= 20 && zone <= 23) return UtilBtnRects[zone - 20];
+            if (zone >= 20 && zone < 20 + UtilBtnRects.Length) return UtilBtnRects[zone - 20];
             return Rectangle.Empty;
         }
 
