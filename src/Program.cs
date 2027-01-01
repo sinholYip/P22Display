@@ -271,7 +271,7 @@ namespace P22Display
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
+                using (var p = Process.Start(psi)) { if (p != null) p.WaitForExit(5000); }
             }
             catch { }
         }

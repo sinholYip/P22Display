@@ -73,6 +73,9 @@ namespace P22Display
         [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
         [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
+        [DllImport("gdi32.dll")] private static extern int SetBkMode(IntPtr hdc, int mode);
+        [DllImport("gdi32.dll")] private static extern int SetTextColor(IntPtr hdc, int color);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int DrawTextW(IntPtr hdc, string lpchText, int cchText, ref RECT lprc, uint format);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern IntPtr OpenThemeData(IntPtr hwnd, string pszClassList);
         [DllImport("uxtheme.dll")] private static extern int CloseThemeData(IntPtr hTheme);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int DrawThemeTextEx(IntPtr hTheme, IntPtr hdc, int iPartId, int iStateId, string pszText, int iCharCount, uint dwFlags, ref RECT pRect, ref DTTOPTS pOptions);
@@ -111,9 +114,27 @@ namespace P22Display
 
         private static IntPtr GetThemeHandle(IntPtr hwnd)
         {
-            if (_hTheme == IntPtr.Zero)
+            if (_hTheme == IntPtr.Zero && hwnd != IntPtr.Zero)
                 _hTheme = OpenThemeData(hwnd, "Window");
             return _hTheme;
+        }
+
+        /// <summary>
+        /// Closes the cached HTHEME handle whenever Windows sends WM_THEMECHANGED or theme changes,
+        /// since Win32 invalidates all existing HTHEME handles on theme reload.
+        /// </summary>
+        public static void InvalidateTheme()
+        {
+            if (_hTheme != IntPtr.Zero)
+            {
+                CloseThemeData(_hTheme);
+                _hTheme = IntPtr.Zero;
+            }
+        }
+
+        public static void ClearPendingTexts()
+        {
+            if (_pendingTexts != null) _pendingTexts.Clear();
         }
 
         private static IntPtr GetCachedHFont(Font f)
@@ -152,16 +173,9 @@ namespace P22Display
         {
             if (string.IsNullOrEmpty(text) || font == null || memDc == IntPtr.Zero) return;
             IntPtr theme = GetThemeHandle(hwnd);
-            if (theme == IntPtr.Zero) return;
-
             IntPtr hf = GetCachedHFont(font);
             IntPtr oldF = SelectObject(memDc, hf);
-            var opts = new DTTOPTS
-            {
-                dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
-                dwFlags = 0x2000 | 0x0001, // DTT_COMPOSITED | DTT_TEXTCOLOR
-                crText = ColorTranslator.ToWin32(Color.FromArgb(255, color.R, color.G, color.B))
-            };
+            int crText = ColorTranslator.ToWin32(Color.FromArgb(255, color.R, color.G, color.B));
             var rc = new RECT
             {
                 Left = (int)Math.Round(rect.X),
@@ -169,29 +183,62 @@ namespace P22Display
                 Right = (int)Math.Round(rect.X + rect.Width),
                 Bottom = (int)Math.Round(rect.Y + rect.Height)
             };
-            DrawThemeTextEx(theme, memDc, 0, 0, text, -1, dtFlags | DT_NOPREFIX, ref rc, ref opts);
+            if (theme != IntPtr.Zero)
+            {
+                var opts = new DTTOPTS
+                {
+                    dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
+                    dwFlags = 0x2000 | 0x0001, // DTT_COMPOSITED | DTT_TEXTCOLOR
+                    crText = crText
+                };
+                DrawThemeTextEx(theme, memDc, 0, 0, text, -1, dtFlags | DT_NOPREFIX, ref rc, ref opts);
+            }
+            else
+            {
+                int prevBk = SetBkMode(memDc, 1); // TRANSPARENT
+                SetTextColor(memDc, crText);
+                DrawTextW(memDc, text, -1, ref rc, dtFlags | DT_NOPREFIX);
+                if (prevBk != 0) SetBkMode(memDc, prevBk);
+            }
             if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
         }
 
         public static void FlushQueuedTexts(IntPtr hwnd, IntPtr memDc)
         {
             if (_pendingTexts == null || _pendingTexts.Count == 0) return;
-            IntPtr theme = GetThemeHandle(hwnd);
-            if (theme != IntPtr.Zero && memDc != IntPtr.Zero)
+            if (memDc != IntPtr.Zero)
             {
-                var opts = new DTTOPTS
+                IntPtr theme = GetThemeHandle(hwnd);
+                if (theme != IntPtr.Zero)
                 {
-                    dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
-                    dwFlags = 0x2000 | 0x0001 // DTT_COMPOSITED | DTT_TEXTCOLOR
-                };
-                for (int i = 0; i < _pendingTexts.Count; i++)
+                    var opts = new DTTOPTS
+                    {
+                        dwSize = Marshal.SizeOf(typeof(DTTOPTS)),
+                        dwFlags = 0x2000 | 0x0001 // DTT_COMPOSITED | DTT_TEXTCOLOR
+                    };
+                    for (int i = 0; i < _pendingTexts.Count; i++)
+                    {
+                        PendingText pt = _pendingTexts[i];
+                        IntPtr oldF = SelectObject(memDc, pt.HFont);
+                        opts.crText = ColorTranslator.ToWin32(Color.FromArgb(255, pt.Color.R, pt.Color.G, pt.Color.B));
+                        var rc = new RECT { Left = pt.Rect.Left, Top = pt.Rect.Top, Right = pt.Rect.Right, Bottom = pt.Rect.Bottom };
+                        DrawThemeTextEx(theme, memDc, 0, 0, pt.Text, -1, pt.Flags, ref rc, ref opts);
+                        if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
+                    }
+                }
+                else
                 {
-                    PendingText pt = _pendingTexts[i];
-                    IntPtr oldF = SelectObject(memDc, pt.HFont);
-                    opts.crText = ColorTranslator.ToWin32(Color.FromArgb(255, pt.Color.R, pt.Color.G, pt.Color.B));
-                    var rc = new RECT { Left = pt.Rect.Left, Top = pt.Rect.Top, Right = pt.Rect.Right, Bottom = pt.Rect.Bottom };
-                    DrawThemeTextEx(theme, memDc, 0, 0, pt.Text, -1, pt.Flags, ref rc, ref opts);
-                    if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
+                    int prevBk = SetBkMode(memDc, 1); // TRANSPARENT fallback when visual styles are off
+                    for (int i = 0; i < _pendingTexts.Count; i++)
+                    {
+                        PendingText pt = _pendingTexts[i];
+                        IntPtr oldF = SelectObject(memDc, pt.HFont);
+                        SetTextColor(memDc, ColorTranslator.ToWin32(Color.FromArgb(255, pt.Color.R, pt.Color.G, pt.Color.B)));
+                        var rc = new RECT { Left = pt.Rect.Left, Top = pt.Rect.Top, Right = pt.Rect.Right, Bottom = pt.Rect.Bottom };
+                        DrawTextW(memDc, pt.Text, -1, ref rc, pt.Flags);
+                        if (oldF != IntPtr.Zero) SelectObject(memDc, oldF);
+                    }
+                    if (prevBk != 0) SetBkMode(memDc, prevBk);
                 }
             }
             _pendingTexts.Clear();
@@ -688,6 +735,23 @@ namespace P22Display
                 ResetBackdrop(hwnd);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Applies dark titlebar and Win11 rounded corners to secondary modal dialogs without touching
+        /// MainForm's global BackdropAvailable / AppliedBackdropType state.
+        /// </summary>
+        public static void ApplyDialogFrame(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int dark = IsDark ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+                int round = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+            }
+            catch { }
         }
 
         private static void ResetBackdrop(IntPtr hwnd)
@@ -1951,8 +2015,8 @@ namespace P22Display
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            // Modal dialog uses opaque BgContent (with Win11 dark titlebar & rounded corners only)
-            UiTheme.ApplyWin11Backdrop(Handle, 0, 0, 0, 0);
+            // Modal dialog uses opaque BgContent (with Win11 dark titlebar & rounded corners only, never mutating MainForm's backdrop state)
+            UiTheme.ApplyDialogFrame(Handle);
         }
     }
 

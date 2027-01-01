@@ -204,12 +204,16 @@ namespace P22Setup
                 if (stream == null)
                     throw new InvalidOperationException("安装包内部缺少 payload.zip 资源。");
 
+                string fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
                 {
                     foreach (var entry in zip.Entries)
                     {
                         if (string.IsNullOrEmpty(entry.Name)) continue;
-                        string dest = Path.Combine(targetDir, entry.FullName);
+                        string dest = Path.GetFullPath(Path.Combine(targetDir, entry.FullName));
+                        if (!dest.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("安装包资源路径异常: " + entry.FullName);
+
                         string parent = Path.GetDirectoryName(dest);
                         if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
                             Directory.CreateDirectory(parent);
@@ -338,7 +342,7 @@ namespace P22Setup
                     CreateNoWindow = true,
                     UseShellExecute = false
                 };
-                using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
+                using (var p = Process.Start(psi)) { if (p != null) p.WaitForExit(5000); }
             }
             finally
             {
@@ -1089,6 +1093,7 @@ namespace P22Setup
         private int _hoverCap; // 0=none, 1=min, 2=close
         private int _downCap;
         private bool _windowActive = true;
+        private bool _installing;
         private bool _installed;
         private string _installedExe;
 
@@ -1361,6 +1366,16 @@ namespace P22Setup
             base.OnMouseDown(e);
         }
 
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_installing && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Left && _downCap != 0)
@@ -1368,7 +1383,7 @@ namespace P22Setup
                 int pressed = _downCap;
                 _downCap = 0;
                 InvalidateHeader();
-                if (pressed == 2 && _rcClose.Contains(e.Location)) Close();
+                if (pressed == 2 && _rcClose.Contains(e.Location) && !_installing) Close();
                 else if (pressed == 1 && _rcMin.Contains(e.Location)) WindowState = FormWindowState.Minimized;
             }
             base.OnMouseUp(e);
@@ -1671,6 +1686,7 @@ namespace P22Setup
                 return;
             }
 
+            _installing = true;
             _btnInstall.Enabled = false;
             _btnBrowse.Enabled = false;
             _btnClose.Enabled = false;
@@ -1689,15 +1705,16 @@ namespace P22Setup
                 {
                     InstallerEngine.Install(targetDir, autoStart, desk, sm, (pct, msg) =>
                     {
-                        BeginInvoke((Action)(() =>
+                        SafeUiInvoke(() =>
                         {
                             _progress.Value = pct;
                             _lblStatus.Text = msg;
-                        }));
+                        });
                     });
 
-                    BeginInvoke((Action)(() =>
+                    SafeUiInvoke(() =>
                     {
+                        _installing = false;
                         _installed = true;
                         _installedExe = Path.Combine(targetDir, "P22Display.exe");
                         _lblStatus.ForeColor = SetupTheme.StatusSuccess;
@@ -1707,12 +1724,13 @@ namespace P22Setup
                         _btnInstall.Enabled = true;
                         _btnClose.Text = "关闭";
                         _btnClose.Enabled = true;
-                    }));
+                    });
                 }
                 catch (Exception ex)
                 {
-                    BeginInvoke((Action)(() =>
+                    SafeUiInvoke(() =>
                     {
+                        _installing = false;
                         _lblStatus.ForeColor = SetupTheme.StatusError;
                         _lblStatus.Text = "安装失败：" + ex.Message;
                         _btnInstall.Enabled = true;
@@ -1723,9 +1741,16 @@ namespace P22Setup
                         _togDesktop.Enabled = true;
                         _togStartMenu.Enabled = true;
                         MessageBox.Show(this, "安装失败：\n" + ex.Message, "安装错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }));
+                    });
                 }
             });
+        }
+
+        private void SafeUiInvoke(Action action)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke((Action)(() => { if (!IsDisposed) action(); })); }
+            catch { }
         }
         private void RefreshSetupIcons()
         {

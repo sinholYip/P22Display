@@ -21,6 +21,7 @@ namespace P22Uninstall
         private const string TaskName = "MSI_P22_CustomDisplay";
 
         [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+        [DllImport("shell32.dll")] private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         [STAThread]
         static void Main(string[] args)
@@ -80,7 +81,7 @@ namespace P22Uninstall
                         CreateNoWindow = true,
                         UseShellExecute = false
                     };
-                    using (var p = Process.Start(psi)) { p.WaitForExit(5000); }
+                    using (var p = Process.Start(psi)) { if (p != null) p.WaitForExit(5000); }
                 }
                 catch { }
 
@@ -109,12 +110,23 @@ namespace P22Uninstall
                     TryDeleteDir(userDataDir);
 
                 // 6. Delete app files we can remove immediately
-                foreach (string f in new[] { "P22Display.exe", "HWiNFO64.dll", "app.ico", "P22Display.old.exe" })
+                foreach (string f in new[] { "P22Display.exe", "HWiNFO64.dll", "app.ico", "P22Display.old.exe", "p22_status.log" })
                     TryDeleteFile(Path.Combine(installDir, f));
 
-                // 7. Schedule delayed self-deletion of Uninstall.exe and installDir
-                string selfBat = "/C ping 127.0.0.1 -n 2 > nul & del /f /q \"" +
-                                 Application.ExecutablePath + "\" & rmdir /s /q \"" + installDir + "\"";
+                // Flush Windows Shell icon cache so removed shortcuts/icons clear cleanly
+                try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+
+                // 7. Schedule delayed self-deletion of Uninstall.exe, and remove installDir ONLY if completely empty
+                //    (NEVER use rmdir /s /q — protects unrelated user files in custom install directories!)
+                string fullInstallDir = Path.GetFullPath(installDir);
+                string rootDir = Path.GetPathRoot(fullInstallDir);
+                bool canRemoveDir = !string.IsNullOrEmpty(fullInstallDir) &&
+                                    !string.Equals(fullInstallDir.TrimEnd('\\'), (rootDir ?? "").TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+                string selfBat = "/C ping 127.0.0.1 -n 3 > nul & del /f /q \"" + Application.ExecutablePath + "\"";
+                if (canRemoveDir)
+                    selfBat += " & rd \"" + fullInstallDir + "\" 2>nul";
+
                 Process.Start(new ProcessStartInfo("cmd.exe", selfBat)
                 {
                     CreateNoWindow = true,

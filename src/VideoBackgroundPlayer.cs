@@ -21,8 +21,10 @@ namespace P22Display
 
         private const uint MF_SOURCE_READER_ALL_STREAMS = 0xFFFFFFFE;
         private const uint MF_SOURCE_READER_FIRST_VIDEO_STREAM = 0xFFFFFFFC;
+        private const uint MF_SOURCE_READERF_ERROR = 0x00000001;
         private const uint MF_SOURCE_READERF_ENDOFSTREAM = 0x00000002;
-        private const uint MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED = 0x00000010;
+        private const uint MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED = 0x00000010;
+        private const uint MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED = 0x00000020;
 
         [DllImport("mfplat.dll")] private static extern int MFStartup(uint version, uint dwFlags);
         [DllImport("mfplat.dll")] private static extern int MFShutdown();
@@ -307,9 +309,13 @@ namespace P22Display
                 long ts;
                 IntPtr pSample = IntPtr.Zero;
                 int hr = _reader.ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, out act, out flags, out ts, out pSample);
-                if (hr < 0) return IntPtr.Zero;
+                if (hr < 0 || (flags & MF_SOURCE_READERF_ERROR) != 0)
+                {
+                    if (pSample != IntPtr.Zero) Marshal.Release(pSample);
+                    return IntPtr.Zero;
+                }
 
-                if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0)
+                if ((flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED)) != 0)
                     RefreshMediaTypeInfo();
 
                 if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
@@ -540,6 +546,8 @@ namespace P22Display
             _rgbBuf = null;
             _mapX = null;
             _mapY = null;
+            _cachedVtbl = IntPtr.Zero;
+            _cachedConvertDel = null;
             _width = _height = _cropW = _cropH = _outW = _outH = _stride = 0;
             _frameAccum = 0;
             _clock.Reset();

@@ -113,9 +113,22 @@ namespace P22Display
         private readonly ToolStripMenuItem _trayPresetMenu;
         private readonly AutoResetEvent _wakeEvent = new AutoResetEvent(false);
         private readonly Thread _workerThread;
+        private sealed class PendingUiSnapshot
+        {
+            public Bitmap PreviewBmp;
+            public bool EffScreenOn;
+            public int EffBrightness;
+            public SensorData Data;
+            public MediaSnapshot Media;
+            public bool Connected;
+            public bool SendOk;
+            public string UsbErr;
+            public string AutoNote;
+        }
+
         private readonly object _lock = new object();
         private readonly object _previewLock = new object();
-        private Bitmap _pendingPreviewBmp;
+        private PendingUiSnapshot _pendingUi;
         private int _uiUpdateQueued;
         private System.Windows.Forms.Timer _saveTimer;
         private System.Windows.Forms.Timer _themeSyncTimer;
@@ -566,6 +579,7 @@ namespace P22Display
                 return false;
             }
             _glassOldBmp = SelectObject(_glassMemDc, _glassDib);
+            if (_glassOldBmp == IntPtr.Zero) { ReleaseGlassDib(); return false; }
             _glassW = w;
             _glassH = h;
             return true;
@@ -593,6 +607,7 @@ namespace P22Display
             Rectangle clip = e.ClipRectangle;
             if (clip.IsEmpty) clip = new Rectangle(0, 0, w, h);
 
+            GlassRenderer.ClearPendingTexts();
             IntPtr targetHdc = e.Graphics.GetHdc();
             try
             {
@@ -635,6 +650,7 @@ namespace P22Display
             }
             finally
             {
+                GlassRenderer.ClearPendingTexts();
                 e.Graphics.ReleaseHdc(targetHdc);
             }
         }
@@ -1762,6 +1778,7 @@ namespace P22Display
             if (lockRedraw) SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
             try
             {
+                GlassRenderer.InvalidateTheme();
                 UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
                 if (IsHandleCreated)
                     UiTheme.ApplyWin11Backdrop(Handle, -1, -1, -1, -1);
@@ -2414,8 +2431,10 @@ namespace P22Display
                 if (monoMs - Interlocked.Read(ref _lastFsPollMs) >= 900)
                 {
                     Interlocked.Exchange(ref _lastFsPollMs, monoMs);
-                    if (_config.FullscreenAutoSwitch || _config.GameBlurBackdrop)
-                        _automation.PollFullscreen(_config.GameBlurBackdrop || _config.FullscreenAutoSwitch);
+                    bool monitorFsOrGame;
+                    lock (_lock) { monitorFsOrGame = _config.FullscreenAutoSwitch || _config.GameBlurBackdrop; }
+                    if (monitorFsOrGame)
+                        _automation.PollFullscreen(true);
                     else { _automation.IsFullscreenActive = false; _automation.ClearGameState(); }
                 }
 
@@ -2571,14 +2590,30 @@ namespace P22Display
                     return nextWaitMs;
                 }
 
-                if (uiPreviewBmp != null)
+                lock (_previewLock)
                 {
-                    lock (_previewLock)
+                    Bitmap oldBmp = _pendingUi != null ? _pendingUi.PreviewBmp : null;
+                    if (uiPreviewBmp != null)
                     {
-                        if (_pendingPreviewBmp != null) _pendingPreviewBmp.Dispose();
-                        _pendingPreviewBmp = uiPreviewBmp;
-                        uiPreviewBmp = null;
+                        if (oldBmp != null) oldBmp.Dispose();
                     }
+                    else
+                    {
+                        uiPreviewBmp = oldBmp;
+                    }
+                    _pendingUi = new PendingUiSnapshot
+                    {
+                        PreviewBmp = uiPreviewBmp,
+                        EffScreenOn = effScreenOn,
+                        EffBrightness = effBrightness,
+                        Data = data,
+                        Media = mediaSnap,
+                        Connected = connected,
+                        SendOk = sendOk,
+                        UsbErr = usbErr,
+                        AutoNote = autoNote
+                    };
+                    uiPreviewBmp = null;
                 }
 
                 if (Interlocked.CompareExchange(ref _uiUpdateQueued, 1, 0) == 0)
@@ -2588,35 +2623,36 @@ namespace P22Display
                         BeginInvoke((Action)(() =>
                         {
                             Interlocked.Exchange(ref _uiUpdateQueued, 0);
-                            Bitmap latestBmp = null;
-                            lock (_previewLock) { latestBmp = _pendingPreviewBmp; _pendingPreviewBmp = null; }
+                            PendingUiSnapshot snap;
+                            lock (_previewLock) { snap = _pendingUi; _pendingUi = null; }
+                            if (snap == null) return;
 
-                            if (IsDisposed || _disposing) { if (latestBmp != null) latestBmp.Dispose(); return; }
+                            if (IsDisposed || _disposing) { if (snap.PreviewBmp != null) snap.PreviewBmp.Dispose(); return; }
 
-                            if (latestBmp != null) { SetPreviewFrame(latestBmp, effScreenOn, effBrightness); _previewHasFrame = true; }
+                            if (snap.PreviewBmp != null) { SetPreviewFrame(snap.PreviewBmp, snap.EffScreenOn, snap.EffBrightness); _previewHasFrame = true; }
 
-                            string cpuStr = data.CpuTemp.HasValue ? Math.Round(data.CpuTemp.Value).ToString("0") + "°C" : "--°C";
-                            string gpuStr = data.GpuTemp.HasValue ? Math.Round(data.GpuTemp.Value).ToString("0") + "°C" : "--°C";
+                            string cpuStr = snap.Data.CpuTemp.HasValue ? Math.Round(snap.Data.CpuTemp.Value).ToString("0") + "°C" : "--°C";
+                            string gpuStr = snap.Data.GpuTemp.HasValue ? Math.Round(snap.Data.GpuTemp.Value).ToString("0") + "°C" : "--°C";
                             string nextTemps = string.Format("CPU {0}  ·  GPU {1}", cpuStr, gpuStr);
 
-                            string nextAuto = !string.IsNullOrEmpty(autoNote)
-                                ? ("●  当前触发: " + autoNote)
+                            string nextAuto = !string.IsNullOrEmpty(snap.AutoNote)
+                                ? ("●  当前触发: " + snap.AutoNote)
                                 : "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）";
                             if (_lblAutoStatus.Text != nextAuto) _lblAutoStatus.Text = nextAuto;
 
                             string nextMusic;
-                            if (mediaSnap != null && mediaSnap.HasSession && !string.IsNullOrEmpty(mediaSnap.Title))
+                            if (snap.Media != null && snap.Media.HasSession && !string.IsNullOrEmpty(snap.Media.Title))
                             {
-                                string st = mediaSnap.IsPlaying ? "播放中: " : "已暂停: ";
-                                string art = string.IsNullOrEmpty(mediaSnap.Artist) ? "" : (" — " + mediaSnap.Artist);
-                                nextMusic = st + mediaSnap.Title + art + (string.IsNullOrEmpty(mediaSnap.SourceApp) ? "" : (" [" + mediaSnap.SourceApp + "]"));
+                                string st = snap.Media.IsPlaying ? "播放中: " : "已暂停: ";
+                                string art = string.IsNullOrEmpty(snap.Media.Artist) ? "" : (" — " + snap.Media.Artist);
+                                nextMusic = st + snap.Media.Title + art + (string.IsNullOrEmpty(snap.Media.SourceApp) ? "" : (" [" + snap.Media.SourceApp + "]"));
                             }
                             else nextMusic = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）";
                             if (_lblMusicLive.Text != nextMusic) _lblMusicLive.Text = nextMusic;
 
                             string nextConn;
                             bool nextConnOk;
-                            if (connected && sendOk)
+                            if (snap.Connected && snap.SendOk)
                             {
                                 nextConn = "已连接 MPG CORELIQUID P22";
                                 nextConnOk = true;
@@ -2627,9 +2663,9 @@ namespace P22Display
                             }
                             else
                             {
-                                nextConn = string.IsNullOrEmpty(usbErr) ? "未连接 P22 设备" : usbErr;
+                                nextConn = string.IsNullOrEmpty(snap.UsbErr) ? "未连接 P22 设备" : snap.UsbErr;
                                 nextConnOk = false;
-                                if (_trayStatusItem.Text != usbErr) _trayStatusItem.Text = usbErr;
+                                if (_trayStatusItem.Text != nextConn) _trayStatusItem.Text = nextConn;
                                 if (_trayIcon.Text != "P22 未连接") _trayIcon.Text = "P22 未连接";
                             }
 
@@ -2724,7 +2760,7 @@ namespace P22Display
             }
             if (m.Msg == WM_NCHITTEST)
             {
-                int lParam = m.LParam.ToInt32();
+                int lParam = unchecked((int)m.LParam.ToInt64());
                 Point pt = PointToClient(new Point((short)(lParam & 0xFFFF), (short)((lParam >> 16) & 0xFFFF)));
                 if (pt.Y >= 0 && pt.Y < TitleBarH && !BtnMinRect.Contains(pt) && !BtnCloseRect.Contains(pt))
                 {
@@ -2734,7 +2770,12 @@ namespace P22Display
                 m.Result = (IntPtr)HTCLIENT;
                 return;
             }
-            if (m.Msg == WM_SETTINGCHANGE || m.Msg == WM_THEMECHANGED || m.Msg == WM_SYSCOLORCHANGE ||
+            if (m.Msg == WM_THEMECHANGED)
+            {
+                GlassRenderer.InvalidateTheme();
+                ScheduleThemeSync();
+            }
+            else if (m.Msg == WM_SETTINGCHANGE || m.Msg == WM_SYSCOLORCHANGE ||
                 m.Msg == WM_DWMCOMPOSITIONCHANGED || m.Msg == WM_DWMCOLORIZATIONCOLORCHANGED)
             {
                 ScheduleThemeSync();
@@ -3042,7 +3083,11 @@ namespace P22Display
                 if (_saveTimer != null) { _saveTimer.Stop(); _saveTimer.Dispose(); _saveTimer = null; }
                 lock (_previewLock)
                 {
-                    if (_pendingPreviewBmp != null) { _pendingPreviewBmp.Dispose(); _pendingPreviewBmp = null; }
+                    if (_pendingUi != null)
+                    {
+                        if (_pendingUi.PreviewBmp != null) _pendingUi.PreviewBmp.Dispose();
+                        _pendingUi = null;
+                    }
                 }
                 if (_previewFrame != null) { _previewFrame.Dispose(); _previewFrame = null; }
                 ReleaseGlassDib();

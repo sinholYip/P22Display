@@ -379,6 +379,12 @@ namespace P22Display
                 EnumWindows((hWnd, lParam) =>
                 {
                     if (!IsWindowVisible(hWnd)) return true;
+                    // Check PID FIRST so we NEVER call GetWindowTextLengthW on our own UI windows
+                    // (which would synchronously SendMessage WM_GETTEXTLENGTH to the UI thread and risk deadlock!)
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == 0 || pid == _myPid) return true;
+
                     bool hasTitle = GetWindowTextLengthW(hWnd) > 0;
                     if (!hasTitle)
                     {
@@ -386,10 +392,7 @@ namespace P22Display
                         if (!GetWindowRect(hWnd, out r) || (r.Right - r.Left) < 400 || (r.Bottom - r.Top) < 300)
                             return true;
                     }
-                    uint pid;
-                    GetWindowThreadProcessId(hWnd, out pid);
-                    if (pid != 0 && pid != _myPid)
-                        windowedPids.Add(pid);
+                    windowedPids.Add(pid);
                     return true;
                 }, IntPtr.Zero);
             }

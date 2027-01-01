@@ -209,6 +209,14 @@ namespace P22Display
 
                     lock (_lock)
                     {
+                        if (_disposed)
+                        {
+                            if (newSquare != null) newSquare.Dispose();
+                            if (newFull540 != null) newFull540.Dispose();
+                            if (newBlurred != null) newBlurred.Dispose();
+                            return;
+                        }
+
                         _state.HasSession = true;
                         _state.IsPlaying = isPlaying;
                         _state.IsVideoMedia = isVideo;

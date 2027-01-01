@@ -357,6 +357,12 @@ namespace P22Display
                         mono += BitConverter.ToSingle(buf, baseOff + c * 4);
                     mono *= invCh;
                 }
+                else if (bits == 32)
+                {
+                    for (int c = 0; c < channels; c++)
+                        mono += BitConverter.ToInt32(buf, baseOff + c * 4) / 2147483648f;
+                    mono *= invCh;
+                }
                 else if (bits == 16)
                 {
                     for (int c = 0; c < channels; c++)
