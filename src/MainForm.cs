@@ -23,6 +23,7 @@ namespace P22Display
         private const int WM_ENDSESSION = 0x0016;
         private const int WM_SETTINGCHANGE = 0x001A;
         private const int WM_ERASEBKGND = 0x0014;
+        private const int WM_SETICON = 0x0080;
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int WM_NCPAINT = 0x0085;
@@ -106,7 +107,8 @@ namespace P22Display
         private readonly GameBackdropProvider _gameBackdrop = new GameBackdropProvider();
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _trayMenu;
-        private readonly Icon _appIcon;
+        private Icon _appIconBig;
+        private Icon _appIconSmall;
         private readonly ToolStripMenuItem _trayStatusItem;
         private readonly ToolStripMenuItem _trayScreenItem;
         private readonly ToolStripMenuItem _trayPresetMenu;
@@ -261,8 +263,7 @@ namespace P22Display
             RefreshPresetList();
             SyncUiFromConfig();
 
-            _appIcon = CreateAppIcon();
-            Icon = _appIcon;
+            RefreshAppIcons();
 
             if (!previewOnly)
             {
@@ -301,7 +302,7 @@ namespace P22Display
 
                 _trayIcon = new NotifyIcon
                 {
-                    Icon = _appIcon,
+                    Icon = _appIconSmall ?? _appIconBig,
                     Text = "MSI P22 同屏控制面板",
                     ContextMenuStrip = _trayMenu,
                     Visible = true
@@ -513,6 +514,7 @@ namespace P22Display
             base.OnHandleCreated(e);
             // Full-window DWM sheet of glass (MARGINS = -1): enables live Acrylic / Mica / Mica Alt across ENTIRE window including right content & cards!
             UiTheme.ApplyWin11Backdrop(Handle, -1, -1, -1, -1);
+            ApplyNativeWindowIcons();
             if (!_previewOnly)
                 _automation.AttachWindow(Handle);
         }
@@ -1765,6 +1767,7 @@ namespace P22Display
                 UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
                 if (IsHandleCreated)
                     UiTheme.ApplyWin11Backdrop(Handle, -1, -1, -1, -1);
+                RefreshAppIcons();
 
                 ForeColor = UiTheme.TextPrimary;
                 if (_contentHost != null)
@@ -2955,25 +2958,58 @@ namespace P22Display
             catch { }
         }
 
-        private static Icon CreateAppIcon()
+        private void RefreshAppIcons()
         {
-            // Minimalist Win11 squircle + clean luminous ring matching the titlebar icon (Image 2)
-            using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+            int smallSz = Math.Max(16, Math.Min(32, SystemInformation.SmallIconSize.Width));
+            Icon newBig = CreateAppIcon(48);
+            Icon newSmall = CreateAppIcon(smallSz);
+            Icon oldBig = _appIconBig;
+            Icon oldSmall = _appIconSmall;
+
+            _appIconBig = newBig;
+            _appIconSmall = newSmall;
+            Icon = _appIconBig;
+            ApplyNativeWindowIcons();
+            if (_trayIcon != null) _trayIcon.Icon = _appIconSmall;
+
+            if (oldBig != null) oldBig.Dispose();
+            if (oldSmall != null) oldSmall.Dispose();
+        }
+
+        private void ApplyNativeWindowIcons()
+        {
+            if (!IsHandleCreated) return;
+            if (_appIconBig != null) SendMessage(Handle, WM_SETICON, (IntPtr)1, _appIconBig.Handle);
+            if (_appIconSmall != null) SendMessage(Handle, WM_SETICON, IntPtr.Zero, _appIconSmall.Handle);
+        }
+
+        private static Icon CreateAppIcon(int sz)
+        {
+            // Minimalist Win11 squircle + clean luminous ring matching titlebar icon & app.ico
+            using (var bmp = new Bitmap(sz, sz, PixelFormat.Format32bppArgb))
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.Clear(Color.Transparent);
-                using (var sq = UiUtil.RoundedRect(1.5f, 1.5f, 29f, 29f, 7.5f))
-                using (var bg = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(245, 56, 62, 74), Color.FromArgb(245, 24, 27, 34), 135f))
-                using (var rim = new Pen(Color.FromArgb(95, 255, 255, 255), 1.1f))
+
+                float pad = Math.Max(1f, sz * 0.055f);
+                float w = sz - pad * 2f;
+                float r = sz * 0.25f;
+                using (var sq = UiUtil.RoundedRect(pad, pad, w, w, r))
+                using (var bg = new LinearGradientBrush(new RectangleF(0, 0, sz, sz), Color.FromArgb(255, 56, 62, 74), Color.FromArgb(255, 24, 27, 34), 135f))
+                using (var rim = new Pen(Color.FromArgb(105, 255, 255, 255), Math.Max(1f, sz * 0.032f)))
                 {
                     g.FillPath(bg, sq);
                     g.DrawPath(rim, sq);
                 }
-                using (var inner = new SolidBrush(Color.FromArgb(235, 20, 22, 28)))
-                    g.FillEllipse(inner, 6.5f, 6.5f, 19f, 19f);
-                using (var accentPen = new Pen(UiTheme.Accent, 2.8f))
-                    g.DrawEllipse(accentPen, 6.5f, 6.5f, 19f, 19f);
+
+                float inset = sz * 0.22f;
+                float ringD = sz - inset * 2f;
+                using (var inner = new SolidBrush(Color.FromArgb(255, 20, 22, 28)))
+                    g.FillEllipse(inner, inset, inset, ringD, ringD);
+                using (var accentPen = new Pen(UiTheme.Accent, Math.Max(1.6f, sz * 0.095f)))
+                    g.DrawEllipse(accentPen, inset, inset, ringD, ringD);
 
                 IntPtr hIcon = bmp.GetHicon();
                 try
@@ -3016,7 +3052,8 @@ namespace P22Display
                 if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Icon = null; _trayIcon.Dispose(); }
                 if (_trayMenu != null) _trayMenu.Dispose();
                 Icon = null;
-                if (_appIcon != null) _appIcon.Dispose();
+                if (_appIconBig != null) { _appIconBig.Dispose(); _appIconBig = null; }
+                if (_appIconSmall != null) { _appIconSmall.Dispose(); _appIconSmall = null; }
                 if (_automation != null) _automation.Dispose();
                 if (_audioSpectrum != null) _audioSpectrum.Dispose();
                 if (_mediaMonitor != null) _mediaMonitor.Dispose();

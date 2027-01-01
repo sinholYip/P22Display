@@ -130,6 +130,7 @@ namespace P22Setup
         public const string AppVersion = "2.2.0.0";
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const string RegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P22Display";
+        [DllImport("shell32.dll")] private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         public static void Install(string targetDir, bool autoStart, bool desktopShortcut, bool startMenuShortcut, Action<int, string> progress)
         {
@@ -169,6 +170,9 @@ namespace P22Setup
                 Report(progress, 92, "正在配置开机静默自启动...");
                 CreateAutoStartTask(exePath, targetDir);
             }
+
+            // Flush Windows Shell icon cache so Desktop / Start Menu / Taskbar shortcuts immediately display the new icon
+            try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
 
             Report(progress, 100, "安装完成！");
         }
@@ -1011,6 +1015,7 @@ namespace P22Setup
 
         private const int WM_SYSCOLORCHANGE = 0x0015;
         private const int WM_SETTINGCHANGE = 0x001A;
+        private const int WM_SETICON = 0x0080;
         private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int WM_NCPAINT = 0x0085;
@@ -1044,6 +1049,8 @@ namespace P22Setup
             public uint bmiColors;
         }
 
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
@@ -1074,6 +1081,8 @@ namespace P22Setup
         private int _hdrW, _hdrH;
         private UISettings _uiSettings;
         private System.Windows.Forms.Timer _themeSyncTimer;
+        private Icon _iconBig;
+        private Icon _iconSmall;
 
         private Rectangle _rcMin;
         private Rectangle _rcClose;
@@ -1102,7 +1111,7 @@ namespace P22Setup
             BackColor = SetupTheme.BgSurface;
             ForeColor = SetupTheme.TextPrimary;
             Font = new Font("Microsoft YaHei UI", 9f);
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            RefreshSetupIcons();
 
             UpdateCaptionRects();
 
@@ -1276,6 +1285,7 @@ namespace P22Setup
         {
             base.OnHandleCreated(e);
             SetupTheme.ApplyWin11Glass(Handle, HeaderHeight);
+            ApplySetupWindowIcons();
             Size = new Size(WinWidth, WinHeight);
             UpdateCaptionRects();
             if (_surface != null)
@@ -1543,6 +1553,7 @@ namespace P22Setup
             if (IsDisposed) return;
             SetupTheme.Initialize(SetupTheme.ForcedLight);
             if (IsHandleCreated) SetupTheme.ApplyWin11Glass(Handle, HeaderHeight);
+            RefreshSetupIcons();
 
             BackColor = SetupTheme.BgSurface;
             ForeColor = SetupTheme.TextPrimary;
@@ -1716,6 +1727,60 @@ namespace P22Setup
                 }
             });
         }
+        private void RefreshSetupIcons()
+        {
+            int smallSz = Math.Max(16, Math.Min(32, SystemInformation.SmallIconSize.Width));
+            Icon newBig = CreateSetupIcon(48);
+            Icon newSmall = CreateSetupIcon(smallSz);
+            Icon oldBig = _iconBig, oldSmall = _iconSmall;
+            _iconBig = newBig;
+            _iconSmall = newSmall;
+            Icon = _iconBig;
+            ApplySetupWindowIcons();
+            if (oldBig != null) oldBig.Dispose();
+            if (oldSmall != null) oldSmall.Dispose();
+        }
+
+        private void ApplySetupWindowIcons()
+        {
+            if (!IsHandleCreated) return;
+            if (_iconBig != null) SendMessage(Handle, WM_SETICON, (IntPtr)1, _iconBig.Handle);
+            if (_iconSmall != null) SendMessage(Handle, WM_SETICON, IntPtr.Zero, _iconSmall.Handle);
+        }
+
+        private static Icon CreateSetupIcon(int sz)
+        {
+            using (var bmp = new Bitmap(sz, sz, PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.Clear(Color.Transparent);
+                float pad = Math.Max(1f, sz * 0.055f), w = sz - pad * 2f, r = sz * 0.25f;
+                using (var sq = DrawUtil.RoundedRect(pad, pad, w, w, r))
+                using (var bg = new LinearGradientBrush(new RectangleF(0, 0, sz, sz), Color.FromArgb(255, 56, 62, 74), Color.FromArgb(255, 24, 27, 34), 135f))
+                using (var rim = new Pen(Color.FromArgb(105, 255, 255, 255), Math.Max(1f, sz * 0.032f)))
+                {
+                    g.FillPath(bg, sq);
+                    g.DrawPath(rim, sq);
+                }
+                float inset = sz * 0.22f, ringD = sz - inset * 2f;
+                using (var inner = new SolidBrush(Color.FromArgb(255, 20, 22, 28)))
+                    g.FillEllipse(inner, inset, inset, ringD, ringD);
+                using (var ringGrad = new LinearGradientBrush(new RectangleF(inset, inset, ringD, ringD), SetupTheme.BadgeRingStart, SetupTheme.BadgeRingEnd, 135f))
+                using (var ringPen = new Pen(ringGrad, Math.Max(1.6f, sz * 0.095f)))
+                    g.DrawEllipse(ringPen, inset, inset, ringD, ringD);
+
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (Icon tmp = Icon.FromHandle(hIcon))
+                        return (Icon)tmp.Clone();
+                }
+                finally { DestroyIcon(hIcon); }
+            }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
@@ -1732,6 +1797,9 @@ namespace P22Setup
                     _themeSyncTimer = null;
                 }
                 ReleaseHeaderDib();
+                Icon = null;
+                if (_iconBig != null) { _iconBig.Dispose(); _iconBig = null; }
+                if (_iconSmall != null) { _iconSmall.Dispose(); _iconSmall = null; }
             }
             base.Dispose(disposing);
         }

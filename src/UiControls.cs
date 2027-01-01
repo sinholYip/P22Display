@@ -1878,6 +1878,7 @@ namespace P22Display
             Text = "保存显示与背景方案";
             ClientSize = new Size(368, 154);
             FormBorderStyle = FormBorderStyle.FixedDialog;
+            ShowIcon = false;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
