@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -15,9 +15,10 @@ using Windows.UI.ViewManagement;
 
 namespace P22Display
 {
-    sealed class MainForm : Form
+    sealed class MainForm : Form, IGlassHost
     {
         private const string TaskName = "MSI_P22_CustomDisplay";
+        private const int WM_SETREDRAW = 0x000B;
         private const int WM_SYSCOLORCHANGE = 0x0015;
         private const int WM_ENDSESSION = 0x0016;
         private const int WM_SETTINGCHANGE = 0x001A;
@@ -34,6 +35,9 @@ namespace P22Display
         private const int HTCLIENT = 1;
         private const int HTCAPTION = 2;
         private const int SRCCOPY = 0x00CC0020;
+        private const uint RDW_INVALIDATE = 0x0001;
+        private const uint RDW_ALLCHILDREN = 0x0080;
+        private const uint RDW_UPDATENOW = 0x0100;
         private const int TransitionDurationMs = 320;
 
         // Frameless Win11 Glass Shell Geometry (948 x 720)
@@ -42,7 +46,6 @@ namespace P22Display
         private const int TitleBarH = 42;
         private const int SidebarW = 276;
         private const int ContentRadius = 8;
-        private const int GlassTopH = TitleBarH + ContentRadius + 2; // Extends behind _contentHost's 8px rounded top-left cutout -> zero black corner!
 
         private static readonly Rectangle PreviewRect = new Rectangle(38, 52, 200, 200);
         private static readonly Rectangle TelemetryRect = new Rectangle(16, 276, 244, 58);
@@ -82,6 +85,8 @@ namespace P22Display
         private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public int bmiColors; }
 
         [DllImport("user32.dll", SetLastError = true)] private static extern bool DestroyIcon(IntPtr hIcon);
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
@@ -165,15 +170,15 @@ namespace P22Display
         private AppConfig _overridePresetCfg;
 
         // Right Content Surface (_contentHost) & Controls
-        private Panel _contentHost;
-        private Label _lblPageTitle, _lblActivePresetBadge;
-        private Panel[] _tabPages;
+        private GlassPanel _contentHost;
+        private FluentLabel _lblPageTitle, _lblActivePresetBadge;
+        private GlassPanel[] _tabPages;
         private PresetGalleryControl _presetGallery;
 
         // Tab 0: 基础显示
         private MonoSegmented _segUiTheme, _segUiBackdrop;
         private MonoSlider _sldBrightness;
-        private Label _lblBrightnessVal;
+        private FluentLabel _lblBrightnessVal;
         private MonoSegmented _segRotation, _segRefresh;
         private MonoToggle _togShowDate, _togShowSeconds, _togShowRing, _togShowBars, _togDynamicTemp, _togSleepMode;
         private MonoToggle _togAutoStart, _togMinToTray, _togAntiBurnIn;
@@ -183,10 +188,10 @@ namespace P22Display
         // Tab 1: 表盘排版
         private MonoButton[] _dialBtns;
         private MonoSlider _sldTimeScale, _sldTimeY, _sldTempScale, _sldTempY;
-        private Label _lblTimeScaleVal, _lblTimeYVal, _lblTempScaleVal, _lblTempYVal, _lblDialDesc;
+        private FluentLabel _lblTimeScaleVal, _lblTimeYVal, _lblTempScaleVal, _lblTempYVal, _lblDialDesc;
 
         // Tab 2: 背景与音频
-        private Label _lblBgFile, _lblBgDimVal, _lblBgZoomVal, _lblBgOffXVal, _lblBgOffYVal, _lblSpecSensVal, _lblAudioStatus;
+        private FluentLabel _lblBgFile, _lblBgDimVal, _lblBgZoomVal, _lblBgOffXVal, _lblBgOffYVal, _lblSpecSensVal, _lblAudioStatus;
         private MonoSlider _sldBgDim, _sldBgZoom, _sldBgOffX, _sldBgOffY, _sldSpecSens;
         private MonoSegmented _segMediaSpeed, _segVideoFps, _segSpecStyle;
         private MonoToggle _togSpectrum;
@@ -195,13 +200,13 @@ namespace P22Display
         // Tab 3: 音乐与联动
         private MonoToggle _togMusicAuto, _togMusicSpin, _togMusicProgress, _togMusicAmbient, _togMusicOnlyAudio;
         private MonoSegmented _segMusicStyle, _segMusicGrace;
-        private Label _lblMusicLive, _lblAutoStatus;
+        private FluentLabel _lblMusicLive, _lblAutoStatus;
         private MonoSegmented _segLockAction;
         private MonoPriorityBar _priorityBar;
         private MonoDropdown _ddLockPreset, _ddFsPreset, _ddNightStart, _ddNightEnd;
         private MonoToggle _togFsAuto, _togGameBlur, _togNightDim;
         private MonoSlider _sldGameBgBright, _sldNightBright;
-        private Label _lblGameBgBrightVal, _lblNightBrightVal;
+        private FluentLabel _lblGameBgBrightVal, _lblNightBrightVal;
 
         private static readonly string[] DialTitles =
         {
@@ -506,7 +511,8 @@ namespace P22Display
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            UiTheme.ApplyWin11Backdrop(Handle, SidebarW, GlassTopH, 0, 0);
+            // Full-window DWM sheet of glass (MARGINS = -1): enables live Acrylic / Mica / Mica Alt across ENTIRE window including right content & cards!
+            UiTheme.ApplyWin11Backdrop(Handle, -1, -1, -1, -1);
             if (!_previewOnly)
                 _automation.AttachWindow(Handle);
         }
@@ -592,15 +598,20 @@ namespace P22Display
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    g.Clear(UiTheme.BackdropAvailable ? Color.Transparent : UiTheme.BgWindow);
+                    g.Clear(UiTheme.BackdropAvailable ? UiTheme.GlassShellFill : UiTheme.BgWindow);
 
                     PaintGlassShell(g, w, h);
                 }
 
-                // Blit ONLY the DWM glass areas (top title bar, left sidebar, and tiny 10x10 corner behind _contentHost's 8px rounded cutout)
-                BitBlt(targetHdc, 0, 0, w, TitleBarH, _glassMemDc, 0, 0, SRCCOPY);
-                BitBlt(targetHdc, 0, TitleBarH, SidebarW, h - TitleBarH, _glassMemDc, 0, TitleBarH, SRCCOPY);
-                BitBlt(targetHdc, SidebarW, TitleBarH, ContentRadius + 2, ContentRadius + 2, _glassMemDc, SidebarW, TitleBarH, SRCCOPY);
+                // Blit ONLY the intersected dirty rectangle in top titlebar & left sidebar (never over _contentHost!)
+                Rectangle clip = e.ClipRectangle;
+                Rectangle topStrip = Rectangle.Intersect(clip, new Rectangle(0, 0, w, TitleBarH));
+                if (!topStrip.IsEmpty)
+                    BitBlt(targetHdc, topStrip.X, topStrip.Y, topStrip.Width, topStrip.Height, _glassMemDc, topStrip.X, topStrip.Y, SRCCOPY);
+
+                Rectangle leftStrip = Rectangle.Intersect(clip, new Rectangle(0, TitleBarH, SidebarW, h - TitleBarH));
+                if (!leftStrip.IsEmpty)
+                    BitBlt(targetHdc, leftStrip.X, leftStrip.Y, leftStrip.Width, leftStrip.Height, _glassMemDc, leftStrip.X, leftStrip.Y, SRCCOPY);
             }
             finally
             {
@@ -616,20 +627,7 @@ namespace P22Display
             Color glassDim = dark ? Color.FromArgb(150, 186, 186, 196) : Color.FromArgb(155, 98, 98, 108);
             Color dividerCol = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
 
-            // 1. Material-specific luminosity stabilization wash:
-            //    - Acrylic: subtle dark deepening / bright light frosted tint (prevents dingy gray Light Acrylic)
-            //    - Mica / Mica Alt: Color.Transparent so DWM's authentic desktop wallpaper tinting shows unimpeded
-            if (UiTheme.BackdropAvailable && UiTheme.AppliedBackdropType == UiTheme.BackdropAcrylic)
-            {
-                Color wash = dark ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(115, 255, 255, 255);
-                using (var wb = new SolidBrush(wash))
-                {
-                    g.FillRectangle(wb, 0, 0, w, GlassTopH);
-                    g.FillRectangle(wb, 0, GlassTopH, SidebarW, h - GlassTopH);
-                }
-            }
-
-            // 2. Top Integrated Win11 Title Bar (y = 0..42)
+            // 1. Top Integrated Win11 Title Bar (y = 0..42)
             // Small Fluent squircle app mark at (16, 11)
             using (var sq = UiUtil.RoundedRect(16, 11, 20, 20, 5.5f))
             using (var sqBg = new LinearGradientBrush(new Rectangle(16, 11, 20, 20),
@@ -940,8 +938,10 @@ namespace P22Display
             int z = HitTestGlassZone(e.Location);
             if (z != _hoverZone)
             {
+                int prev = _hoverZone;
                 _hoverZone = z;
-                InvalidateGlassRegion();
+                InvalidateGlassZone(prev);
+                InvalidateGlassZone(z);
             }
 
             if (z >= 0) Cursor = Cursors.Hand;
@@ -955,9 +955,11 @@ namespace P22Display
         {
             if (_hoverZone != -1 || _pressedZone != -1)
             {
+                int prevH = _hoverZone, prevP = _pressedZone;
                 _hoverZone = -1;
                 _pressedZone = -1;
-                InvalidateGlassRegion();
+                InvalidateGlassZone(prevH);
+                InvalidateGlassZone(prevP);
             }
             if (!_previewDragging) Cursor = Cursors.Default;
             base.OnMouseLeave(e);
@@ -971,7 +973,7 @@ namespace P22Display
                 if (z >= 0)
                 {
                     _pressedZone = z;
-                    InvalidateGlassRegion();
+                    InvalidateGlassZone(z);
                     return;
                 }
                 if (IsInsidePreviewCircle(e.Location))
@@ -996,9 +998,10 @@ namespace P22Display
 
             if (_pressedZone >= 0)
             {
+                int prevP = _pressedZone;
                 int fired = (_pressedZone == HitTestGlassZone(e.Location)) ? _pressedZone : -1;
                 _pressedZone = -1;
-                InvalidateGlassRegion();
+                InvalidateGlassZone(prevP);
                 if (fired >= 0) ExecuteGlassZoneAction(fired);
                 return;
             }
@@ -1037,48 +1040,44 @@ namespace P22Display
             else if (zone == 23) { ExitApplication(); }
         }
 
+        private static Rectangle GetGlassZoneRect(int zone)
+        {
+            if (zone == 0) return BtnMinRect;
+            if (zone == 1) return BtnCloseRect;
+            if (zone == 2) return BtnScreenRect;
+            if (zone == 3) return BtnRotRect;
+            if (zone >= 10 && zone <= 13) return NavItemRects[zone - 10];
+            if (zone >= 20 && zone <= 23) return UtilBtnRects[zone - 20];
+            return Rectangle.Empty;
+        }
+
+        private void InvalidateGlassZone(int zone)
+        {
+            Rectangle r = GetGlassZoneRect(zone);
+            if (!r.IsEmpty) Invalidate(new Rectangle(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4));
+        }
+
         private void InvalidateGlassRegion()
         {
-            Invalidate(new Rectangle(0, 0, WinW, GlassTopH));
-            Invalidate(new Rectangle(0, GlassTopH, SidebarW, WinH - GlassTopH));
+            Invalidate(new Rectangle(0, 0, WinW, TitleBarH));
+            Invalidate(new Rectangle(0, TitleBarH, SidebarW, WinH - TitleBarH));
         }
 
         // ==================== RIGHT WINUI 3 CONTENT HOST & PAGES ====================
         private void BuildLayout()
         {
-            _contentHost = new Panel
+            _contentHost = new GlassPanel
             {
+                IsContentRoot = true,
+                TopLeftRadius = ContentRadius,
                 Location = new Point(SidebarW, TitleBarH),
                 Size = new Size(WinW - SidebarW, WinH - TitleBarH),
                 BackColor = UiTheme.BgContent
             };
-            // Authentic Win11 NavigationViewContentGrid 8px rounded top-left corner revealing real frosted glass behind it
-            using (var gp = new GraphicsPath())
-            {
-                int cw = _contentHost.Width, ch = _contentHost.Height, d = ContentRadius * 2;
-                gp.AddArc(0, 0, d, d, 180, 90);
-                gp.AddLine(ContentRadius, 0, cw, 0);
-                gp.AddLine(cw, 0, cw, ch);
-                gp.AddLine(cw, ch, 0, ch);
-                gp.AddLine(0, ch, 0, ContentRadius);
-                gp.CloseFigure();
-                _contentHost.Region = new Region(gp);
-            }
-            _contentHost.Paint += (s, e) =>
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                int cw = _contentHost.Width, ch = _contentHost.Height, d = ContentRadius * 2;
-                using (var pen = new Pen(UiTheme.BorderContent, 1f))
-                {
-                    e.Graphics.DrawArc(pen, 0.5f, 0.5f, d, d, 180, 90);
-                    e.Graphics.DrawLine(pen, ContentRadius, 0.5f, cw, 0.5f);
-                    e.Graphics.DrawLine(pen, 0.5f, ContentRadius, 0.5f, ch);
-                }
-            };
             Controls.Add(_contentHost);
 
             // Page Header (x = 24, y = 10, w = 624, h = 30)
-            _lblPageTitle = new Label
+            _lblPageTitle = new FluentLabel
             {
                 Text = NavTitles[0],
                 Tag = "L:P",
@@ -1091,7 +1090,7 @@ namespace P22Display
             };
             _contentHost.Controls.Add(_lblPageTitle);
 
-            _lblActivePresetBadge = new Label
+            _lblActivePresetBadge = new FluentLabel
             {
                 Text = "",
                 Tag = "L:D",
@@ -1106,10 +1105,10 @@ namespace P22Display
             _contentHost.Controls.Add(_lblActivePresetBadge);
 
             int rw = 624;
-            _tabPages = new Panel[4];
+            _tabPages = new GlassPanel[4];
             for (int i = 0; i < 4; i++)
             {
-                _tabPages[i] = new Panel
+                _tabPages[i] = new GlassPanel
                 {
                     Location = new Point(24, 46),
                     Size = new Size(rw, 490),
@@ -1137,7 +1136,7 @@ namespace P22Display
                 BackColor = UiTheme.BgCard
             });
 
-            cardGallery.Controls.Add(new Label
+            cardGallery.Controls.Add(new FluentLabel
             {
                 Text = "点击缩略图一键切换表盘、排版与频谱方案 · 悬停右上角删除",
                 Tag = "L:D",
@@ -1178,11 +1177,35 @@ namespace P22Display
         private void SwitchTabPage(int idx)
         {
             if (idx < 0 || idx >= _tabPages.Length) return;
+            int prev = _activeTab;
+            if (idx == prev && _tabPages[idx].Visible) return;
             _activeTab = idx;
-            for (int i = 0; i < _tabPages.Length; i++)
-                _tabPages[i].Visible = (i == idx);
-            if (_lblPageTitle != null) _lblPageTitle.Text = NavTitles[idx];
-            InvalidateGlassRegion();
+
+            bool lockRedraw = _contentHost != null && _contentHost.IsHandleCreated && Visible;
+            if (lockRedraw) SendMessage(_contentHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                // Show new tab BEFORE hiding old tab so _contentHost never flashes empty between frames
+                _tabPages[idx].Visible = true;
+                _tabPages[idx].BringToFront();
+                for (int i = 0; i < _tabPages.Length; i++)
+                {
+                    if (i != idx && _tabPages[i].Visible)
+                        _tabPages[i].Visible = false;
+                }
+                if (_lblPageTitle != null) _lblPageTitle.Text = NavTitles[idx];
+            }
+            finally
+            {
+                if (lockRedraw)
+                {
+                    SendMessage(_contentHost.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                    RedrawWindow(_contentHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                }
+            }
+
+            InvalidateGlassZone(10 + prev);
+            InvalidateGlassZone(10 + idx);
         }
 
         // -------------------- TAB 0: 基础显示 (w=624, h=490) --------------------
@@ -1374,10 +1397,11 @@ namespace P22Display
             page.Controls.Add(cardInfo);
             AddCardTitle(cardInfo, "当前表盘说明", 480, FluentIcon.Info);
 
-            _lblDialDesc = new Label
+            _lblDialDesc = new FluentLabel
             {
                 Text = DialDescriptions[0],
                 Tag = "L:S",
+                MultiLine = true,
                 Font = new Font("Microsoft YaHei UI", 8.6f),
                 ForeColor = UiTheme.TextSecondary,
                 BackColor = UiTheme.BgCard,
@@ -1388,7 +1412,7 @@ namespace P22Display
 
             AddHairline(cardInfo, 18, 78, rw - 36);
 
-            cardInfo.Controls.Add(new Label
+            cardInfo.Controls.Add(new FluentLabel
             {
                 Text = "提示：表盘样式、字号缩放与位置偏移都会随方案一起保存，可在底部方案库一键切换。",
                 Tag = "L:D",
@@ -1428,7 +1452,7 @@ namespace P22Display
             btnResetCrop.Click += (s, e) => { ApplyChange(c => { c.BgZoom = 1f; c.BgOffsetX = 0f; c.BgOffsetY = 0f; }); SyncUiFromConfig(); };
             cardBg.Controls.Add(btnResetCrop);
 
-            _lblBgFile = new Label
+            _lblBgFile = new FluentLabel
             {
                 Text = "默认碳黑背景",
                 Tag = "L:D",
@@ -1478,7 +1502,7 @@ namespace P22Display
             _segVideoFps.SelectedIndexChanged += (s, e) => { if (_updatingUi) return; int[] fps = { 10, 18, 24, 30 }; ApplyChange(c => c.VideoFps = fps[_segVideoFps.SelectedIndex]); };
             cardBg.Controls.Add(_segVideoFps);
 
-            cardBg.Controls.Add(new Label
+            cardBg.Controls.Add(new FluentLabel
             {
                 Text = "小技巧：直接在左侧圆形预览图上滚轮缩放、左键拖拽即可实时调整背景裁剪位置。",
                 Tag = "L:D",
@@ -1509,10 +1533,11 @@ namespace P22Display
 
             AddHairline(cardAudio, 18, 150, rw - 36);
 
-            _lblAudioStatus = new Label
+            _lblAudioStatus = new FluentLabel
             {
                 Text = "频谱关闭时自动暂停 WASAPI 捕获，零后台占用；支持音箱/耳机切换自动重连。",
                 Tag = "L:D",
+                MultiLine = true,
                 Font = new Font("Microsoft YaHei UI", 7.9f),
                 ForeColor = UiTheme.TextDim,
                 BackColor = UiTheme.BgCard,
@@ -1554,7 +1579,7 @@ namespace P22Display
             };
             cardMusic.Controls.Add(musicStatusPill);
 
-            _lblMusicLive = new Label
+            _lblMusicLive = new FluentLabel
             {
                 Text = "等待音乐播放（网易云 / QQ音乐 / Spotify / 酷狗 / Apple Music）",
                 Tag = "L:S",
@@ -1616,7 +1641,7 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_ddNightStart);
 
-            cardAuto.Controls.Add(new Label
+            cardAuto.Controls.Add(new FluentLabel
             {
                 Text = "至",
                 Tag = "L:D",
@@ -1653,7 +1678,7 @@ namespace P22Display
             };
             cardAuto.Controls.Add(autoStatusPill);
 
-            _lblAutoStatus = new Label
+            _lblAutoStatus = new FluentLabel
             {
                 Text = "左右拖动「音乐背景 / 游戏背景」调整优先级（默认背景固定最底层）",
                 Tag = "L:D",
@@ -1697,22 +1722,38 @@ namespace P22Display
 
         public void ApplyUiThemeAndBackdrop()
         {
-            UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
-            if (IsHandleCreated)
-                UiTheme.ApplyWin11Backdrop(Handle, SidebarW, GlassTopH, 0, 0);
+            bool lockRedraw = IsHandleCreated && Visible;
+            if (lockRedraw) SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                UiTheme.ApplyPalette(_config.UiThemeMode, _config.UiBackdropType);
+                if (IsHandleCreated)
+                    UiTheme.ApplyWin11Backdrop(Handle, -1, -1, -1, -1);
 
-            ForeColor = UiTheme.TextPrimary;
-            if (_contentHost != null)
-            {
-                _contentHost.BackColor = UiTheme.BgContent;
-                ApplyThemeToTree(_contentHost);
+                ForeColor = UiTheme.TextPrimary;
+                if (_contentHost != null)
+                {
+                    _contentHost.BackColor = UiTheme.BgContent;
+                    ApplyThemeToTree(_contentHost);
+                }
+                if (_trayMenu != null)
+                {
+                    _trayMenu.BackColor = UiTheme.BgFlyout;
+                    _trayMenu.ForeColor = UiTheme.TextPrimary;
+                }
             }
-            if (_trayMenu != null)
+            finally
             {
-                _trayMenu.BackColor = UiTheme.BgFlyout;
-                _trayMenu.ForeColor = UiTheme.TextPrimary;
+                if (lockRedraw)
+                {
+                    SendMessage(Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                    RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                }
+                else
+                {
+                    Invalidate(true);
+                }
             }
-            Invalidate(true);
         }
 
         private static void ApplyThemeToTree(Control parent)
@@ -1731,7 +1772,7 @@ namespace P22Display
                 string tag = c.Tag as string;
                 if (tag == "H")
                 {
-                    c.BackColor = UiTheme.BorderCard;
+                    c.Invalidate();
                     continue;
                 }
 
@@ -1743,7 +1784,7 @@ namespace P22Display
                     continue;
                 }
 
-                var lbl = c as Label;
+                var lbl = c as FluentLabel;
                 if (lbl != null)
                 {
                     lbl.BackColor = parent.BackColor;
@@ -1880,7 +1921,7 @@ namespace P22Display
 
         private static void AddFieldLabel(Control parent, string text, int x, int y, int width = 72)
         {
-            parent.Controls.Add(new Label
+            parent.Controls.Add(new FluentLabel
             {
                 Text = text,
                 Tag = "L:S",
@@ -1893,9 +1934,9 @@ namespace P22Display
             });
         }
 
-        private static Label AddValueLabel(Control parent, string text, int x, int y, int w, bool primary)
+        private static FluentLabel AddValueLabel(Control parent, string text, int x, int y, int w, bool primary)
         {
-            var lbl = new Label
+            var lbl = new FluentLabel
             {
                 Text = text,
                 Tag = primary ? "L:P" : "L:S",
@@ -1912,7 +1953,7 @@ namespace P22Display
 
         private static void AddHairline(Control parent, int x, int y, int w)
         {
-            parent.Controls.Add(new Panel { Tag = "H", Location = new Point(x, y), Size = new Size(w, 1), BackColor = UiTheme.BorderCard });
+            parent.Controls.Add(new FluentHairline { Tag = "H", Location = new Point(x, y), Size = new Size(w, 1), BackColor = UiTheme.BgCard });
         }
 
         private MonoToggle CreateToggle(Control parent, string text, int x, int y, int w, Action<bool> onChanged)
@@ -2928,6 +2969,7 @@ namespace P22Display
                 }
                 if (_previewFrame != null) { _previewFrame.Dispose(); _previewFrame = null; }
                 ReleaseGlassDib();
+                GlassRenderer.Release();
                 if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Icon = null; _trayIcon.Dispose(); }
                 if (_trayMenu != null) _trayMenu.Dispose();
                 Icon = null;

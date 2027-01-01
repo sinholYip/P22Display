@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -11,10 +12,156 @@ using Windows.UI.ViewManagement;
 namespace P22Display
 {
     /// <summary>
+    /// Marker interface for top-level Forms using full-window DWM glass (MARGINS = -1).
+    /// Child controls inside an IGlassHost automatically render translucent premultiplied ARGB WinUI 3 layers.
+    /// </summary>
+    interface IGlassHost { }
+
+    /// <summary>
+    /// Zero-leak thread-static 32-bit premultiplied ARGB DIB compositor for child WinForms controls.
+    /// Enables genuine per-pixel DWM Acrylic / Mica / Mica Alt translucency across the entire right content
+    /// pane, SettingsCards, and controls with zero flicker and zero ClearType alpha holes.
+    /// </summary>
+    static class GlassRenderer
+    {
+        private const int SRCCOPY = 0x00CC0020;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public int bmiColors; }
+
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+        [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+        [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+        [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
+
+        [ThreadStatic] private static IntPtr _memDc;
+        [ThreadStatic] private static IntPtr _dib;
+        [ThreadStatic] private static IntPtr _oldBmp;
+        [ThreadStatic] private static IntPtr _bits;
+        [ThreadStatic] private static int _capW;
+        [ThreadStatic] private static int _capH;
+
+        public static bool IsGlassControl(Control c)
+        {
+            return UiTheme.BackdropAvailable && c != null && (c.FindForm() is IGlassHost);
+        }
+
+        public static Color GetParentSurfaceColor(Control c)
+        {
+            bool glass = IsGlassControl(c);
+            Control p = c != null ? c.Parent : null;
+            if (!glass)
+                return p != null ? p.BackColor : UiTheme.BgCard;
+
+            var card = p as RoundedCard;
+            if (card != null)
+                return card.UseSubtleSurface ? UiTheme.GlassSubtleFill : UiTheme.GlassCardFill;
+
+            if (p is GlassPanel)
+                return UiTheme.GlassContentFill;
+
+            return UiTheme.GlassShellFill;
+        }
+
+        private static bool EnsureCapacity(IntPtr targetHdc, int w, int h)
+        {
+            if (w <= 0 || h <= 0) return false;
+            if (_memDc != IntPtr.Zero && _dib != IntPtr.Zero && _capW >= w && _capH >= h)
+                return true;
+
+            int newW = Math.Max(w, _capW);
+            int newH = Math.Max(h, _capH);
+            Release();
+
+            _memDc = CreateCompatibleDC(targetHdc);
+            if (_memDc == IntPtr.Zero) return false;
+
+            var bi = new BITMAPINFO();
+            bi.bmiHeader.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bi.bmiHeader.biWidth = newW;
+            bi.bmiHeader.biHeight = -newH;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = 0;
+
+            _dib = CreateDIBSection(_memDc, ref bi, 0, out _bits, IntPtr.Zero, 0);
+            if (_dib == IntPtr.Zero || _bits == IntPtr.Zero) { Release(); return false; }
+
+            _oldBmp = SelectObject(_memDc, _dib);
+            if (_oldBmp == IntPtr.Zero) { Release(); return false; }
+
+            _capW = newW;
+            _capH = newH;
+            return true;
+        }
+
+        public static void PaintControl(Control c, PaintEventArgs e, Action<Graphics, Color, bool> draw)
+        {
+            int w = c.Width, h = c.Height;
+            if (w <= 0 || h <= 0) return;
+
+            bool glass = IsGlassControl(c);
+            Color surfaceBg = GetParentSurfaceColor(c);
+
+            IntPtr hdc = e.Graphics.GetHdc();
+            try
+            {
+                if (!EnsureCapacity(hdc, w, h)) return;
+
+                using (var bmp = new Bitmap(_capW, _capH, _capW * 4, PixelFormat.Format32bppPArgb, _bits))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SetClip(new Rectangle(0, 0, w, h));
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (var clearBrush = new SolidBrush(surfaceBg))
+                        g.FillRectangle(clearBrush, 0, 0, w, h);
+
+                    g.CompositingMode = CompositingMode.SourceOver;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.TextRenderingHint = glass ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
+
+                    draw(g, surfaceBg, glass);
+                }
+
+                BitBlt(hdc, 0, 0, w, h, _memDc, 0, 0, SRCCOPY);
+            }
+            finally
+            {
+                e.Graphics.ReleaseHdc(hdc);
+            }
+        }
+
+        public static void Release()
+        {
+            if (_memDc != IntPtr.Zero)
+            {
+                if (_oldBmp != IntPtr.Zero) { SelectObject(_memDc, _oldBmp); _oldBmp = IntPtr.Zero; }
+                if (_dib != IntPtr.Zero) { DeleteObject(_dib); _dib = IntPtr.Zero; }
+                DeleteDC(_memDc);
+                _memDc = IntPtr.Zero;
+            }
+            _bits = IntPtr.Zero;
+            _capW = 0;
+            _capH = 0;
+        }
+    }
+
+    /// <summary>
     /// Authentic Windows 11 WinUI 3 Fluent Design Token Engine.
     /// Reads true 7-step WinRT UISettings AccentPalette (respects neutral/silver accents faithfully!),
-    /// computes WCAG AA/AAA foreground contrast automatically, and composites official WinUI 3 neutral
-    /// Layer-on-Mica / Layer-on-MicaAlt / Layer-on-Acrylic material surfaces with verified DWM HRESULT checks.
+    /// computes WCAG AA/AAA foreground contrast automatically, and provides real translucent ARGB
+    /// Layer-on-Acrylic / Layer-on-Mica / Layer-on-MicaAlt surface tokens + opaque fallback.
     /// </summary>
     static class UiTheme
     {
@@ -42,31 +189,43 @@ namespace P22Display
         // Full 7-step WinRT SystemAccentColor Ramp
         public static Color AccentLight3, AccentLight2, AccentLight1, SystemAccent, AccentDark1, AccentDark2, AccentDark3;
 
-        // Dynamic WinUI 3 Neutral Layer & Surface Tokens
-        public static Color BgWindow;          // SolidBackgroundFillColorBase / BaseAlt
-        public static Color BgContent;         // NavigationViewContentGrid Layer 1
-        public static Color BgCard;            // SettingsCard default fill (CardBackgroundFillColorDefault)
-        public static Color BgSubtle;          // Nested pill / track / input fill
-        public static Color BgControl;         // ControlFillColorDefault
-        public static Color BgControlHover;    // ControlFillColorSecondary
-        public static Color BgControlPressed;  // ControlFillColorTertiary
-        public static Color BgSelectedSubtle;  // Restrained selected pill fill
-        public static Color BgFlyout;          // Flyout surface
+        // Opaque Fallback WinUI 3 Neutral Layer Tokens (for dialogs & when system transparency is off)
+        public static Color BgWindow;
+        public static Color BgContent;
+        public static Color BgCard;
+        public static Color BgSubtle;
+        public static Color BgControl;
+        public static Color BgControlHover;
+        public static Color BgControlPressed;
+        public static Color BgSelectedSubtle;
+        public static Color BgFlyout;
+
+        // True Translucent Premultiplied ARGB Glass Tokens (live Layer-on-Acrylic / Layer-on-Mica / Layer-on-MicaAlt!)
+        public static Color GlassShellFill;     // Base shell glass wash (Transparent for Mica/MicaAlt, subtle wash for Acrylic)
+        public static Color GlassContentFill;   // Right NavigationViewContentGrid translucent layer over live DWM material
+        public static Color GlassCardOverlay;   // Card lift overlay drawn on top of GlassContentFill
+        public static Color GlassCardFill;      // Exact Porter-Duff SrcOver(GlassCardOverlay, GlassContentFill)
+        public static Color GlassSubtleOverlay; // Subtle pill/track overlay drawn on top of GlassCardFill
+        public static Color GlassSubtleFill;    // Exact Porter-Duff SrcOver(GlassSubtleOverlay, GlassCardFill)
+        public static Color GlassControlFill;   // Translucent control fill over glass cards
+        public static Color GlassControlHover;
+        public static Color GlassControlPressed;
+        public static Color GlassSelectedFill;
 
         // Strokes & WinUI 3 Elevation Bevels
-        public static Color BorderContent;     // ContentGrid top-left hairline
-        public static Color BorderCard;        // CardStrokeColorDefault
-        public static Color BorderControl;     // ControlStrokeColorDefault
+        public static Color BorderContent;
+        public static Color BorderCard;
+        public static Color BorderControl;
         public static Color BorderControlHover;
-        public static Color ElevationEdge;     // Top specular (Dark) or Bottom shadow (Light)
+        public static Color ElevationEdge;
 
         // WinUI 3 Semantic Accent Roles (auto-adapted to WCAG contrast)
-        public static Color Accent;            // AccentFillColorDefaultBrush (Light2 in Dark, Dark1 in Light)
-        public static Color AccentHover;       // 90% opacity composited over card
-        public static Color AccentPressed;     // 80% opacity composited over card
-        public static Color AccentForeground;  // AccentTextFillColorPrimaryBrush (WCAG >= 4.5 on card)
-        public static Color AccentIndicator;   // Active nav pill / indicator bar (WCAG >= 3.0 on surface)
-        public static Color AccentText;        // TextOnAccentFillColorPrimary (auto Black/White WCAG)
+        public static Color Accent;
+        public static Color AccentHover;
+        public static Color AccentPressed;
+        public static Color AccentForeground;
+        public static Color AccentIndicator;
+        public static Color AccentText;
 
         // Typography
         public static Color TextPrimary;
@@ -155,35 +314,54 @@ namespace P22Display
 
             ReadSystemAccentRamp();
 
-            // Pure neutral WinUI 3 surfaces composited directly from Microsoft Common_themeresources_any.xaml
             if (dark)
             {
-                Color layerDefault = Color.FromArgb(76, 58, 58, 58);      // #4C3A3A3A LayerFillColorDefault
-                Color cardOverlay = Color.FromArgb(13, 255, 255, 255);    // #0DFFFFFF CardBackgroundFillColorDefault
-                Color ctrlOverlay = Color.FromArgb(15, 255, 255, 255);    // #0FFFFFFF ControlFillColorDefault
-                Color ctrlHovOverlay = Color.FromArgb(21, 255, 255, 255); // #15FFFFFF ControlFillColorSecondary
+                Color layerDefault = Color.FromArgb(76, 58, 58, 58);      // #4C3A3A3A
+                Color cardOverlay = Color.FromArgb(14, 255, 255, 255);    // ~#0EFFFFFF
+                Color ctrlOverlay = Color.FromArgb(16, 255, 255, 255);    // ~#10FFFFFF
+                Color ctrlHovOverlay = Color.FromArgb(24, 255, 255, 255);
 
                 if (ActiveBackdropType == BackdropMicaAlt)
                 {
-                    // Distinct WinUI 3 Mica Alt layering: BaseAlt #0A0A0A -> LayerOnMicaBaseAlt #733A3A3A
                     BgWindow = Color.FromArgb(10, 10, 10);
-                    BgContent = Over(Color.FromArgb(115, 58, 58, 58), BgWindow); // ~#202020
-                    BgCard = Over(cardOverlay, BgContent);                        // ~#2B2B2B
+                    BgContent = Over(Color.FromArgb(115, 58, 58, 58), BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    // Real translucent Layer-on-MicaAlt: lets deep midnight wallpaper tint softly shine through right panel & cards!
+                    GlassShellFill = Color.Transparent;
+                    GlassContentFill = Color.FromArgb(108, 32, 32, 34);
+                    GlassCardOverlay = Color.FromArgb(16, 255, 255, 255);
                 }
                 else if (ActiveBackdropType == BackdropAcrylic)
                 {
-                    // Calm dark acrylic backdrop paired with Explorer-neutral dark content layer
                     BgWindow = Color.FromArgb(28, 28, 28);
-                    BgContent = Over(Color.FromArgb(9, 255, 255, 255), Color.FromArgb(28, 28, 28)); // #242424
-                    BgCard = Over(cardOverlay, BgContent);                                           // #2F2F2F
+                    BgContent = Over(Color.FromArgb(9, 255, 255, 255), BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    // Real translucent Layer-on-Acrylic: live frosted blur visible across the entire window, clearly stepped right content + cards!
+                    GlassShellFill = Color.FromArgb(24, 0, 0, 0);
+                    GlassContentFill = Color.FromArgb(118, 20, 20, 22);
+                    GlassCardOverlay = Color.FromArgb(17, 255, 255, 255);
                 }
                 else
                 {
-                    // Standard WinUI 3 Mica: Base #202020 -> LayerFillColorDefault #4C3A3A3A -> Card #0DFFFFFF
                     BgWindow = Color.FromArgb(32, 32, 32);
-                    BgContent = Over(layerDefault, BgWindow); // #282828
-                    BgCard = Over(cardOverlay, BgContent);    // #333333
+                    BgContent = Over(layerDefault, BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    // Real translucent Layer-on-Mica: official WinUI 3 #4C3A3A3A layer over live Mica wallpaper tint!
+                    GlassShellFill = Color.Transparent;
+                    GlassContentFill = Color.FromArgb(96, 46, 46, 48);
+                    GlassCardOverlay = Color.FromArgb(16, 255, 255, 255);
                 }
+
+                GlassCardFill = AlphaOver(GlassCardOverlay, GlassContentFill);
+                GlassSubtleOverlay = Color.FromArgb(44, 0, 0, 0);
+                GlassSubtleFill = AlphaOver(GlassSubtleOverlay, GlassCardFill);
+                GlassControlFill = AlphaOver(Color.FromArgb(18, 255, 255, 255), GlassCardFill);
+                GlassControlHover = AlphaOver(Color.FromArgb(30, 255, 255, 255), GlassCardFill);
+                GlassControlPressed = AlphaOver(Color.FromArgb(10, 255, 255, 255), GlassCardFill);
+                GlassSelectedFill = AlphaOver(Color.FromArgb(32, 255, 255, 255), GlassCardFill);
 
                 BgSubtle = Over(Color.FromArgb(24, 0, 0, 0), BgCard);
                 BgControl = Over(ctrlOverlay, BgCard);
@@ -192,50 +370,75 @@ namespace P22Display
                 BgSelectedSubtle = Over(Color.FromArgb(26, 255, 255, 255), BgCard);
                 BgFlyout = Color.FromArgb(44, 44, 44);
 
-                BorderContent = Over(Color.FromArgb(22, 255, 255, 255), BgContent);
-                BorderCard = Over(Color.FromArgb(26, 0, 0, 0), BgCard);
-                BorderControl = Over(Color.FromArgb(18, 255, 255, 255), BgControl);
-                BorderControlHover = Over(Color.FromArgb(32, 255, 255, 255), BgControlHover);
-                ElevationEdge = Color.FromArgb(22, 255, 255, 255);
+                BorderContent = Color.FromArgb(30, 255, 255, 255);
+                BorderCard = Color.FromArgb(30, 255, 255, 255);
+                BorderControl = Color.FromArgb(34, 255, 255, 255);
+                BorderControlHover = Color.FromArgb(54, 255, 255, 255);
+                ElevationEdge = Color.FromArgb(24, 255, 255, 255);
 
                 TextPrimary = Color.FromArgb(255, 255, 255);
-                TextSecondary = Color.FromArgb(200, 200, 200);
-                TextDim = Color.FromArgb(154, 154, 154);
+                TextSecondary = Color.FromArgb(204, 204, 204);
+                TextDim = Color.FromArgb(160, 160, 160);
 
-                ToggleOffFill = Color.FromArgb(34, 34, 34);
-                ToggleOffBorder = Color.FromArgb(152, 152, 152);
-                ToggleOffKnob = Color.FromArgb(208, 208, 208);
-                SliderTrackBg = Color.FromArgb(92, 92, 92);
-                SliderThumbOuter = Color.FromArgb(69, 69, 69);
-                SliderThumbRim = Color.FromArgb(100, 100, 100);
+                ToggleOffFill = Color.FromArgb(145, 26, 26, 28);
+                ToggleOffBorder = Color.FromArgb(164, 164, 164);
+                ToggleOffKnob = Color.FromArgb(214, 214, 214);
+                SliderTrackBg = Color.FromArgb(118, 255, 255, 255);
+                SliderThumbOuter = Color.FromArgb(68, 68, 70);
+                SliderThumbRim = Color.FromArgb(108, 108, 112);
                 InputBottomIdle = Color.FromArgb(154, 154, 154);
 
-                DangerBg = Color.FromArgb(56, 32, 34);
-                DangerHover = Color.FromArgb(74, 38, 40);
-                DangerBorder = Color.FromArgb(94, 48, 52);
-                DangerText = Color.FromArgb(255, 153, 164);
+                DangerBg = Color.FromArgb(165, 56, 30, 34);
+                DangerHover = Color.FromArgb(195, 76, 36, 40);
+                DangerBorder = Color.FromArgb(120, 220, 92, 104);
+                DangerText = Color.FromArgb(255, 158, 168);
 
                 StatusOk = Color.FromArgb(108, 203, 95);
                 StatusErr = Color.FromArgb(255, 153, 164);
             }
             else
             {
-                // Pure neutral WinUI 3 Light surfaces
-                Color layerDefault = Color.FromArgb(128, 255, 255, 255);  // #80FFFFFF
-                Color cardOverlay = Color.FromArgb(179, 255, 255, 255);   // #B3FFFFFF
+                Color layerDefault = Color.FromArgb(128, 255, 255, 255);
+                Color cardOverlay = Color.FromArgb(179, 255, 255, 255);
 
                 if (ActiveBackdropType == BackdropMicaAlt)
                 {
-                    BgWindow = Color.FromArgb(218, 218, 218); // SolidBackgroundFillColorBaseAlt #DADADA
-                    BgContent = Over(Color.FromArgb(179, 255, 255, 255), BgWindow); // #F4F4F4
-                    BgCard = Over(cardOverlay, BgContent);                           // #FCFCFC
+                    BgWindow = Color.FromArgb(218, 218, 218);
+                    BgContent = Over(Color.FromArgb(179, 255, 255, 255), BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    GlassShellFill = Color.Transparent;
+                    GlassContentFill = Color.FromArgb(155, 252, 252, 252);
+                    GlassCardOverlay = Color.FromArgb(130, 255, 255, 255);
+                }
+                else if (ActiveBackdropType == BackdropAcrylic)
+                {
+                    BgWindow = Color.FromArgb(243, 243, 243);
+                    BgContent = Over(layerDefault, BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    GlassShellFill = Color.FromArgb(150, 255, 255, 255);
+                    GlassContentFill = Color.FromArgb(188, 252, 252, 252);
+                    GlassCardOverlay = Color.FromArgb(145, 255, 255, 255);
                 }
                 else
                 {
-                    BgWindow = Color.FromArgb(243, 243, 243); // #F3F3F3
-                    BgContent = Over(layerDefault, BgWindow); // #F9F9F9
-                    BgCard = Over(cardOverlay, BgContent);    // #FDFDFD
+                    BgWindow = Color.FromArgb(243, 243, 243);
+                    BgContent = Over(layerDefault, BgWindow);
+                    BgCard = Over(cardOverlay, BgContent);
+
+                    GlassShellFill = Color.Transparent;
+                    GlassContentFill = Color.FromArgb(145, 255, 255, 255);
+                    GlassCardOverlay = Color.FromArgb(130, 255, 255, 255);
                 }
+
+                GlassCardFill = AlphaOver(GlassCardOverlay, GlassContentFill);
+                GlassSubtleOverlay = Color.FromArgb(18, 0, 0, 0);
+                GlassSubtleFill = AlphaOver(GlassSubtleOverlay, GlassCardFill);
+                GlassControlFill = AlphaOver(Color.FromArgb(155, 255, 255, 255), GlassCardFill);
+                GlassControlHover = AlphaOver(Color.FromArgb(18, 0, 0, 0), GlassControlFill);
+                GlassControlPressed = AlphaOver(Color.FromArgb(30, 0, 0, 0), GlassControlFill);
+                GlassSelectedFill = AlphaOver(Color.FromArgb(22, 0, 0, 0), GlassCardFill);
 
                 BgSubtle = Over(Color.FromArgb(10, 0, 0, 0), BgCard);
                 BgControl = Color.FromArgb(254, 254, 254);
@@ -244,27 +447,27 @@ namespace P22Display
                 BgSelectedSubtle = Color.FromArgb(242, 242, 242);
                 BgFlyout = Color.FromArgb(252, 252, 252);
 
-                BorderContent = Color.FromArgb(228, 228, 228);
-                BorderCard = Over(Color.FromArgb(16, 0, 0, 0), BgCard);
-                BorderControl = Color.FromArgb(216, 216, 216);
-                BorderControlHover = Color.FromArgb(192, 192, 192);
-                ElevationEdge = Color.FromArgb(30, 0, 0, 0);
+                BorderContent = Color.FromArgb(28, 0, 0, 0);
+                BorderCard = Color.FromArgb(24, 0, 0, 0);
+                BorderControl = Color.FromArgb(36, 0, 0, 0);
+                BorderControlHover = Color.FromArgb(60, 0, 0, 0);
+                ElevationEdge = Color.FromArgb(28, 0, 0, 0);
 
                 TextPrimary = Color.FromArgb(24, 24, 24);
-                TextSecondary = Color.FromArgb(92, 92, 92);
-                TextDim = Color.FromArgb(110, 110, 110); // #6E6E6E -> >5.0:1 WCAG AA on #FDFDFD/#F9F9F9
+                TextSecondary = Color.FromArgb(86, 86, 86);
+                TextDim = Color.FromArgb(108, 108, 108);
 
-                ToggleOffFill = Color.FromArgb(246, 246, 246);
-                ToggleOffBorder = Color.FromArgb(132, 132, 132);
-                ToggleOffKnob = Color.FromArgb(92, 92, 92);
-                SliderTrackBg = Color.FromArgb(196, 196, 196);
+                ToggleOffFill = Color.FromArgb(205, 248, 248, 248);
+                ToggleOffBorder = Color.FromArgb(128, 128, 128);
+                ToggleOffKnob = Color.FromArgb(88, 88, 88);
+                SliderTrackBg = Color.FromArgb(95, 0, 0, 0);
                 SliderThumbOuter = Color.FromArgb(255, 255, 255);
-                SliderThumbRim = Color.FromArgb(204, 204, 204);
+                SliderThumbRim = Color.FromArgb(196, 196, 196);
                 InputBottomIdle = Color.FromArgb(134, 134, 134);
 
-                DangerBg = Color.FromArgb(253, 238, 240);
-                DangerHover = Color.FromArgb(250, 222, 226);
-                DangerBorder = Color.FromArgb(234, 184, 190);
+                DangerBg = Color.FromArgb(220, 253, 238, 240);
+                DangerHover = Color.FromArgb(235, 250, 222, 226);
+                DangerBorder = Color.FromArgb(160, 220, 140, 150);
                 DangerText = Color.FromArgb(196, 43, 28);
 
                 StatusOk = Color.FromArgb(15, 123, 15);
@@ -283,7 +486,8 @@ namespace P22Display
         public static Color GetAccentFill(Color surfaceBg, bool hover, bool down)
         {
             double op = down ? 0.80 : (hover ? 0.90 : 1.0);
-            return Composite(Accent, surfaceBg, op);
+            Color refBg = surfaceBg.A < 255 ? BgCard : surfaceBg;
+            return Composite(Accent, refBg, op);
         }
 
         public static bool ApplyWin11Backdrop(IntPtr hwnd, int leftMargin, int topMargin, int rightMargin, int bottomMargin)
@@ -293,7 +497,7 @@ namespace P22Display
             try
             {
                 int dark = IsDark ? 1 : 0;
-                DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
                 int round = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
             }
@@ -343,7 +547,7 @@ namespace P22Display
         private static void ResetBackdrop(IntPtr hwnd)
         {
             BackdropAvailable = false;
-            AppliedBackdropType = 1; // DWMSBT_NONE
+            AppliedBackdropType = 1;
             try
             {
                 var zero = new MARGINS();
@@ -356,7 +560,6 @@ namespace P22Display
 
         private static void ReadSystemAccentRamp()
         {
-            // 1. Primary: Official WinRT UISettings.GetColorValue(UIColorType)
             try
             {
                 var ui = new UISettings();
@@ -371,7 +574,6 @@ namespace P22Display
             }
             catch { }
 
-            // 2. Fallback: HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent\AccentPalette
             try
             {
                 using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"))
@@ -392,7 +594,6 @@ namespace P22Display
             }
             catch { }
 
-            // 3. Fallback: DWM\AccentColor -> synthesize light/dark steps gently without hue corruption
             try
             {
                 using (var rk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\DWM"))
@@ -409,7 +610,6 @@ namespace P22Display
             }
             catch { }
 
-            // 4. Final default Windows 11 Blue ramp
             AccentLight3 = Color.FromArgb(153, 235, 255);
             AccentLight2 = Color.FromArgb(96, 205, 255);
             AccentLight1 = Color.FromArgb(76, 194, 255);
@@ -445,6 +645,24 @@ namespace P22Display
         public static Color Over(Color overlay, Color bg)
         {
             return Composite(Color.FromArgb(255, overlay.R, overlay.G, overlay.B), bg, overlay.A / 255.0);
+        }
+
+        /// <summary>
+        /// Exact Porter-Duff SrcOver composition preserving resulting alpha (< 255) for seamless nested glass controls.
+        /// </summary>
+        public static Color AlphaOver(Color src, Color dst)
+        {
+            double sa = src.A / 255.0, da = dst.A / 255.0;
+            double oa = sa + da * (1.0 - sa);
+            if (oa <= 0.0001) return Color.Transparent;
+            double r = (src.R * sa + dst.R * da * (1.0 - sa)) / oa;
+            double g = (src.G * sa + dst.G * da * (1.0 - sa)) / oa;
+            double b = (src.B * sa + dst.B * da * (1.0 - sa)) / oa;
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, (int)Math.Round(oa * 255.0))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(r))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(g))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(b))));
         }
 
         private static double LinearChannel(byte v)
@@ -515,39 +733,36 @@ namespace P22Display
         Lock
     }
 
-    /// <summary>
-    /// Renders authentic Windows 11 Segoe Fluent Icons glyphs (with automatic crisp vector fallback on Win10).
-    /// </summary>
     static class FluentIconDrawer
     {
         public static string GetGlyph(FluentIcon icon)
         {
             switch (icon)
             {
-                case FluentIcon.Display: return "\uE7F4";   // TVMonitor
-                case FluentIcon.Dial: return "\uEC4A";      // SpeedHigh
-                case FluentIcon.Media: return "\uEB9F";     // Photo2
+                case FluentIcon.Display: return "\uE7F4";
+                case FluentIcon.Dial: return "\uEC4A";
+                case FluentIcon.Media: return "\uEB9F";
                 case FluentIcon.Image: return "\uEB9F";
-                case FluentIcon.Music: return "\uE8D6";     // MusicNote
-                case FluentIcon.Power: return "\uE7E8";     // PowerButton
-                case FluentIcon.Rotate: return "\uE7AD";    // Rotate
-                case FluentIcon.Save: return "\uE710";      // Add
-                case FluentIcon.Reset: return "\uE7A7";     // Undo
-                case FluentIcon.Folder: return "\uE8B7";    // Folder
-                case FluentIcon.Palette: return "\uE790";   // Color
-                case FluentIcon.Settings: return "\uE713";  // Settings
-                case FluentIcon.Sliders: return "\uE9E9";   // SliderThumb / Equalizer
-                case FluentIcon.Audio: return "\uE995";     // Volume3
-                case FluentIcon.Sparkle: return "\uE734";   // FavoriteStar / Automation
-                case FluentIcon.Hide: return "\uE921";      // ChromeMinimize
-                case FluentIcon.Exit: return "\uF3B1";      // SignOut
-                case FluentIcon.Document: return "\uE8A5";  // Document
-                case FluentIcon.Gamepad: return "\uE7FC";   // Game
-                case FluentIcon.Wallpaper: return "\uE74D"; // Delete/Clear or Picture
-                case FluentIcon.Info: return "\uE946";      // Info
-                case FluentIcon.Gallery: return "\uE80A";   // ViewAll
-                case FluentIcon.Theme: return "\uE793";     // Light/Theme
-                case FluentIcon.Lock: return "\uE72E";      // Lock
+                case FluentIcon.Music: return "\uE8D6";
+                case FluentIcon.Power: return "\uE7E8";
+                case FluentIcon.Rotate: return "\uE7AD";
+                case FluentIcon.Save: return "\uE710";
+                case FluentIcon.Reset: return "\uE7A7";
+                case FluentIcon.Folder: return "\uE8B7";
+                case FluentIcon.Palette: return "\uE790";
+                case FluentIcon.Settings: return "\uE713";
+                case FluentIcon.Sliders: return "\uE9E9";
+                case FluentIcon.Audio: return "\uE995";
+                case FluentIcon.Sparkle: return "\uE734";
+                case FluentIcon.Hide: return "\uE921";
+                case FluentIcon.Exit: return "\uF3B1";
+                case FluentIcon.Document: return "\uE8A5";
+                case FluentIcon.Gamepad: return "\uE7FC";
+                case FluentIcon.Wallpaper: return "\uE74D";
+                case FluentIcon.Info: return "\uE946";
+                case FluentIcon.Gallery: return "\uE80A";
+                case FluentIcon.Theme: return "\uE793";
+                case FluentIcon.Lock: return "\uE72E";
                 default: return "";
             }
         }
@@ -567,7 +782,6 @@ namespace P22Display
                 return;
             }
 
-            // Minimal crisp vector fallback for Windows 10 without Segoe Fluent Icons
             GraphicsState st = g.Save();
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TranslateTransform(x, y);
@@ -585,8 +799,11 @@ namespace P22Display
     {
         public static readonly StringFormat SfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         public static readonly StringFormat SfNear = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
+        public static readonly StringFormat SfFar = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
         public static readonly StringFormat SfNearEllipsis = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat SfFarEllipsis = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         public static readonly StringFormat SfCenterEllipsis = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat SfNearTopWrap = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter };
 
         public static GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
         {
@@ -610,40 +827,173 @@ namespace P22Display
         }
     }
 
+    /// <summary>
+    /// Full-glass translucent WinUI 3 Panel (NavigationViewContentGrid root with smooth anti-aliased 8px
+    /// top-left rounded corner, or transparent tab page container).
+    /// </summary>
+    sealed class GlassPanel : Panel
+    {
+        public bool IsContentRoot;
+        public int TopLeftRadius = 8;
+
+        public GlassPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
+            {
+                Color contentFill = glass ? UiTheme.GlassContentFill : UiTheme.BgContent;
+                if (IsContentRoot)
+                {
+                    // Base already cleared with GlassShellFill; now draw smooth anti-aliased rounded top-left content layer!
+                    int w = Width, h = Height, r = TopLeftRadius, d = r * 2;
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddArc(0.5f, 0.5f, d, d, 180, 90);
+                        gp.AddLine(r, 0.5f, w + 1, 0.5f);
+                        gp.AddLine(w + 1, 0.5f, w + 1, h + 1);
+                        gp.AddLine(w + 1, h + 1, 0.5f, h + 1);
+                        gp.AddLine(0.5f, h + 1, 0.5f, r);
+                        gp.CloseFigure();
+
+                        g.CompositingMode = CompositingMode.SourceCopy;
+                        using (var fill = new SolidBrush(contentFill))
+                            g.FillPath(fill, gp);
+                        g.CompositingMode = CompositingMode.SourceOver;
+
+                        using (var pen = new Pen(UiTheme.BorderContent, 1f))
+                        {
+                            g.DrawArc(pen, 0.5f, 0.5f, d, d, 180, 90);
+                            g.DrawLine(pen, r, 0.5f, w, 0.5f);
+                            g.DrawLine(pen, 0.5f, r, 0.5f, h);
+                        }
+                    }
+                }
+                // Non-root GlassPanel (_tabPages[i]) is already pixel-exact filled with GlassContentFill by GlassRenderer.PaintControl!
+            });
+        }
+    }
+
+    /// <summary>
+    /// Alpha-safe WinUI 3 Label that renders crisply over real translucent DWM glass without ClearType alpha holes.
+    /// </summary>
+    sealed class FluentLabel : Control
+    {
+        public ContentAlignment TextAlign = ContentAlignment.MiddleLeft;
+        public bool AutoEllipsis;
+        public bool MultiLine;
+
+        public FluentLabel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            TabStop = false;
+        }
+
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
+            {
+                if (string.IsNullOrEmpty(Text)) return;
+                StringFormat sf;
+                if (MultiLine) sf = UiUtil.SfNearTopWrap;
+                else if (TextAlign == ContentAlignment.MiddleRight) sf = AutoEllipsis ? UiUtil.SfFarEllipsis : UiUtil.SfFar;
+                else if (TextAlign == ContentAlignment.MiddleCenter) sf = AutoEllipsis ? UiUtil.SfCenterEllipsis : UiUtil.SfCenter;
+                else sf = AutoEllipsis ? UiUtil.SfNearEllipsis : UiUtil.SfNear;
+
+                using (var b = new SolidBrush(ForeColor))
+                    g.DrawString(Text, Font, b, new RectangleF(0, 0, Width, Height), sf);
+            });
+        }
+    }
+
+    /// <summary>
+    /// Translucent 1px hairline divider over DWM glass cards.
+    /// </summary>
+    sealed class FluentHairline : Control
+    {
+        public FluentHairline()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Height = 1;
+            TabStop = false;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
+            {
+                Color lineCol = glass
+                    ? (UiTheme.IsDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0))
+                    : UiTheme.BorderCard;
+                using (var b = new SolidBrush(lineCol))
+                    g.FillRectangle(b, 0, 0, Width, Height);
+            });
+        }
+    }
+
     sealed class FluentSectionHeader : Control
     {
         public FluentIcon Icon = FluentIcon.None;
 
         public FluentSectionHeader()
         {
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Bold);
             Height = 22;
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(bg, ClientRectangle);
-
-            float textX = 0f;
-            if (Icon != FluentIcon.None)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                float iconSz = 15f;
-                // Restrained Win11 neutral icon tint (NOT loud neon blue!)
-                FluentIconDrawer.Draw(g, Icon, 0f, (Height - iconSz) * 0.5f, iconSz, UiTheme.TextSecondary);
-                textX = iconSz + 7f;
-            }
-            using (var b = new SolidBrush(UiTheme.TextPrimary))
-                g.DrawString(Text, Font, b, new RectangleF(textX, 0, Width - textX, Height), UiUtil.SfNearEllipsis);
+                float textX = 0f;
+                if (Icon != FluentIcon.None)
+                {
+                    float iconSz = 15f;
+                    FluentIconDrawer.Draw(g, Icon, 0f, (Height - iconSz) * 0.5f, iconSz, UiTheme.TextSecondary);
+                    textX = iconSz + 7f;
+                }
+                using (var b = new SolidBrush(UiTheme.TextPrimary))
+                    g.DrawString(Text, Font, b, new RectangleF(textX, 0, Width - textX, Height), UiUtil.SfNearEllipsis);
+            });
         }
     }
 
     /// <summary>
-    /// Authentic WinUI 3 SettingsCard container (live Light/Dark aware, 6px radius, 1px hairline).
+    /// Authentic WinUI 3 Translucent SettingsCard container (live Light/Dark & Acrylic/Mica/MicaAlt aware).
     /// </summary>
     sealed class RoundedCard : Panel
     {
@@ -652,27 +1002,35 @@ namespace P22Display
 
         public RoundedCard()
         {
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             BackColor = UiTheme.BgCard;
         }
 
         public Color CurrentFill { get { return UseSubtleSurface ? UiTheme.BgSubtle : UiTheme.BgCard; } }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Color parentBg = Parent != null ? Parent.BackColor : UiTheme.BgContent;
-            using (var bg = new SolidBrush(parentBg))
-                e.Graphics.FillRectangle(bg, ClientRectangle);
-
-            Color fillCol = CurrentFill;
-            using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
-            using (var fill = new SolidBrush(fillCol))
-            using (var pen = new Pen(UiTheme.BorderCard, 1f))
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(pen, path);
-            }
+                Color overlay = glass
+                    ? (UseSubtleSurface ? UiTheme.GlassSubtleOverlay : UiTheme.GlassCardOverlay)
+                    : CurrentFill;
+
+                using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
+                using (var fill = new SolidBrush(overlay))
+                using (var pen = new Pen(UiTheme.BorderCard, 1f))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
+            });
         }
     }
 
@@ -684,11 +1042,6 @@ namespace P22Display
         Subtle = 3
     }
 
-    /// <summary>
-    /// Authentic WinUI 3 Button.
-    /// Notice: Selected state (e.g. dial layout cards) uses restrained neutral surface + crisp 1.5px Accent border
-    /// rather than flooding the UI with loud neon slabs.
-    /// </summary>
     sealed class MonoButton : Control
     {
         public FluentButtonStyle ButtonStyle = FluentButtonStyle.Standard;
@@ -697,127 +1050,146 @@ namespace P22Display
         public bool Selected;
         private bool _hover, _down;
 
-        public MonoButton() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.8f); }
+        public MonoButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Cursor = Cursors.Hand;
+            Font = new Font("Microsoft YaHei UI", 8.8f);
+        }
+
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
+            {
+                Color bg, bd, tc;
+                float borderW = 1f;
+                bool drawEdge = !_down;
 
-            Color parentBg = Parent != null ? Parent.BackColor : UiTheme.BgCard;
-            using (var pbg = new SolidBrush(parentBg))
-                g.FillRectangle(pbg, ClientRectangle);
-
-            Color bg, bd, tc;
-            float borderW = 1f;
-            bool drawEdge = !_down;
-
-            if (ButtonStyle == FluentButtonStyle.Accent)
-            {
-                bg = UiTheme.GetAccentFill(parentBg, _hover, _down);
-                bd = bg;
-                tc = UiTheme.BestTextColor(bg);
-            }
-            else if (ButtonStyle == FluentButtonStyle.Danger)
-            {
-                bg = _down ? UiTheme.DangerBg : (_hover ? UiTheme.DangerHover : UiTheme.DangerBg);
-                bd = UiTheme.DangerBorder;
-                tc = UiTheme.DangerText;
-            }
-            else if (Selected)
-            {
-                bg = _hover ? UiTheme.BgControlHover : UiTheme.BgSelectedSubtle;
-                bd = UiTheme.AccentIndicator;
-                borderW = 1.5f;
-                tc = UiTheme.TextPrimary;
-                drawEdge = false;
-            }
-            else if (ButtonStyle == FluentButtonStyle.Subtle)
-            {
-                bg = _down ? UiTheme.BgControlPressed : (_hover ? UiTheme.BgControlHover : parentBg);
-                bd = (_hover || _down) ? UiTheme.BorderControl : Color.Transparent;
-                tc = _hover ? UiTheme.TextPrimary : UiTheme.TextSecondary;
-                drawEdge = false;
-            }
-            else
-            {
-                bg = _down ? UiTheme.BgControlPressed : (_hover ? UiTheme.BgControlHover : UiTheme.BgControl);
-                bd = _hover ? UiTheme.BorderControlHover : UiTheme.BorderControl;
-                tc = _down ? UiTheme.TextSecondary : UiTheme.TextPrimary;
-            }
-
-            using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
-            using (var fill = new SolidBrush(bg))
-            {
-                g.FillPath(fill, path);
-                if (bd.A > 0)
+                if (ButtonStyle == FluentButtonStyle.Accent)
                 {
-                    using (var pen = new Pen(bd, borderW))
-                        g.DrawPath(pen, path);
+                    bg = UiTheme.GetAccentFill(surfaceBg, _hover, _down);
+                    bd = bg;
+                    tc = UiTheme.BestTextColor(bg);
                 }
-            }
-
-            if (drawEdge)
-            {
-                Color edgeCol = ButtonStyle == FluentButtonStyle.Accent
-                    ? Color.FromArgb(UiTheme.IsDark ? 55 : 30, UiTheme.IsDark ? Color.White : Color.Black)
-                    : UiTheme.ElevationEdge;
-                UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius, edgeCol);
-            }
-
-            if (Selected && ButtonStyle == FluentButtonStyle.Standard)
-            {
-                // Minimal Win11 selection indicator pill on left inside template card
-                using (var pill = UiUtil.RoundedRect(4.5f, (Height - 14f) * 0.5f, 3f, 14f, 1.5f))
-                using (var pb = new SolidBrush(UiTheme.AccentIndicator))
-                    g.FillPath(pb, pill);
-            }
-
-            Font drawFont = Font;
-            bool disposeTempFont = false;
-            if (Selected && !Font.Bold)
-            {
-                drawFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
-                disposeTempFont = true;
-            }
-
-            try
-            {
-                using (var brush = new SolidBrush(tc))
+                else if (ButtonStyle == FluentButtonStyle.Danger)
                 {
-                    if (Icon == FluentIcon.None)
-                    {
-                        g.DrawString(Text, drawFont, brush, new RectangleF(0, 0, Width, Height), UiUtil.SfCenter);
-                    }
-                    else
-                    {
-                        float iconSz = Height >= 36 ? 15f : 13.5f;
-                        float gap = 5.5f;
-                        SizeF textSz = g.MeasureString(Text, drawFont, Width, StringFormat.GenericTypographic);
-                        float totalW = iconSz + gap + textSz.Width;
-                        float startX = Math.Max(7f, (Width - totalW) * 0.5f);
-                        float iconY = (Height - iconSz) * 0.5f;
+                    bg = _down ? UiTheme.DangerBg : (_hover ? UiTheme.DangerHover : UiTheme.DangerBg);
+                    bd = UiTheme.DangerBorder;
+                    tc = UiTheme.DangerText;
+                }
+                else if (Selected)
+                {
+                    bg = glass ? (_hover ? UiTheme.GlassControlHover : UiTheme.GlassSelectedFill)
+                               : (_hover ? UiTheme.BgControlHover : UiTheme.BgSelectedSubtle);
+                    bd = UiTheme.AccentIndicator;
+                    borderW = 1.5f;
+                    tc = UiTheme.TextPrimary;
+                    drawEdge = false;
+                }
+                else if (ButtonStyle == FluentButtonStyle.Subtle)
+                {
+                    bg = _down ? (glass ? UiTheme.GlassControlPressed : UiTheme.BgControlPressed)
+                               : (_hover ? (glass ? UiTheme.GlassControlHover : UiTheme.BgControlHover) : Color.Transparent);
+                    bd = (_hover || _down) ? UiTheme.BorderControl : Color.Transparent;
+                    tc = _hover ? UiTheme.TextPrimary : UiTheme.TextSecondary;
+                    drawEdge = false;
+                }
+                else
+                {
+                    bg = glass
+                        ? (_down ? UiTheme.GlassControlPressed : (_hover ? UiTheme.GlassControlHover : UiTheme.GlassControlFill))
+                        : (_down ? UiTheme.BgControlPressed : (_hover ? UiTheme.BgControlHover : UiTheme.BgControl));
+                    bd = _hover ? UiTheme.BorderControlHover : UiTheme.BorderControl;
+                    tc = _down ? UiTheme.TextSecondary : UiTheme.TextPrimary;
+                }
 
-                        FluentIconDrawer.Draw(g, Icon, startX, iconY, iconSz, tc);
-                        g.DrawString(Text, drawFont, brush, new RectangleF(startX + iconSz + gap - 1f, 0, Width - (startX + iconSz + gap) + 2f, Height), UiUtil.SfNear);
+                using (var path = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius))
+                {
+                    if (bg.A > 0)
+                    {
+                        if (glass && bg.A < 255 && ButtonStyle != FluentButtonStyle.Accent)
+                        {
+                            // SourceCopy ensures translucent button fill replaces card glass cleanly without double-darkening
+                            g.CompositingMode = CompositingMode.SourceCopy;
+                            using (var fill = new SolidBrush(bg)) g.FillPath(fill, path);
+                            g.CompositingMode = CompositingMode.SourceOver;
+                        }
+                        else
+                        {
+                            using (var fill = new SolidBrush(bg)) g.FillPath(fill, path);
+                        }
+                    }
+                    if (bd.A > 0)
+                    {
+                        using (var pen = new Pen(bd, borderW)) g.DrawPath(pen, path);
                     }
                 }
-            }
-            finally
-            {
-                if (disposeTempFont) drawFont.Dispose();
-            }
+
+                if (drawEdge)
+                {
+                    Color edgeCol = ButtonStyle == FluentButtonStyle.Accent
+                        ? Color.FromArgb(UiTheme.IsDark ? 55 : 30, UiTheme.IsDark ? Color.White : Color.Black)
+                        : UiTheme.ElevationEdge;
+                    UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, Radius, edgeCol);
+                }
+
+                if (Selected && ButtonStyle == FluentButtonStyle.Standard)
+                {
+                    using (var pill = UiUtil.RoundedRect(4.5f, (Height - 14f) * 0.5f, 3f, 14f, 1.5f))
+                    using (var pb = new SolidBrush(UiTheme.AccentIndicator))
+                        g.FillPath(pb, pill);
+                }
+
+                Font drawFont = Font;
+                bool disposeTempFont = false;
+                if (Selected && !Font.Bold)
+                {
+                    drawFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
+                    disposeTempFont = true;
+                }
+
+                try
+                {
+                    using (var brush = new SolidBrush(tc))
+                    {
+                        if (Icon == FluentIcon.None)
+                        {
+                            g.DrawString(Text, drawFont, brush, new RectangleF(0, 0, Width, Height), UiUtil.SfCenter);
+                        }
+                        else
+                        {
+                            float iconSz = Height >= 36 ? 15f : 13.5f;
+                            float gap = 5.5f;
+                            SizeF textSz = g.MeasureString(Text, drawFont, Width, StringFormat.GenericTypographic);
+                            float totalW = iconSz + gap + textSz.Width;
+                            float startX = Math.Max(7f, (Width - totalW) * 0.5f);
+                            float iconY = (Height - iconSz) * 0.5f;
+
+                            FluentIconDrawer.Draw(g, Icon, startX, iconY, iconSz, tc);
+                            g.DrawString(Text, drawFont, brush, new RectangleF(startX + iconSz + gap - 1f, 0, Width - (startX + iconSz + gap) + 2f, Height), UiUtil.SfNear);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (disposeTempFont) drawFont.Dispose();
+                }
+            });
         }
     }
 
-    /// <summary>
-    /// Authentic Windows 11 Concentric Slider (Dark & Light mode native).
-    /// </summary>
     sealed class MonoSlider : Control
     {
         private int _min = 0, _max = 100, _value = 50;
@@ -832,13 +1204,26 @@ namespace P22Display
             set { int v = value < _min ? _min : (value > _max ? _max : value); if (v != _value) { _value = v; Invalidate(); } }
         }
 
-        public MonoSlider() { DoubleBuffered = true; Cursor = Cursors.Hand; Height = 24; }
+        public MonoSlider()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Cursor = Cursors.Hand;
+            Height = 24;
+        }
+
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _dragging = true; UpdateFromX(e.X); Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) { if (_dragging) UpdateFromX(e.X); base.OnMouseMove(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _dragging = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnMouseCaptureChanged(EventArgs e) { _dragging = false; Invalidate(); base.OnMouseCaptureChanged(e); }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
 
         private void UpdateFromX(int x)
         {
@@ -850,46 +1235,40 @@ namespace P22Display
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(bg, ClientRectangle);
-
-            float pad = 10f, trackH = 4f, trackY = (Height - trackH) * 0.5f, trackW = Width - pad * 2;
-            float ratio = _max > _min ? (float)(_value - _min) / (_max - _min) : 0f;
-            float fillW = trackW * ratio;
-
-            using (var bgPath = UiUtil.RoundedRect(pad, trackY, trackW, trackH, 2f))
-            using (var bgBrush = new SolidBrush(UiTheme.SliderTrackBg)) g.FillPath(bgBrush, bgPath);
-
-            if (fillW > 1f)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                using (var fgPath = UiUtil.RoundedRect(pad, trackY, fillW, trackH, 2f))
-                using (var fgBrush = new SolidBrush(UiTheme.Accent)) g.FillPath(fgBrush, fgPath);
-            }
+                float pad = 10f, trackH = 4f, trackY = (Height - trackH) * 0.5f, trackW = Width - pad * 2;
+                float ratio = _max > _min ? (float)(_value - _min) / (_max - _min) : 0f;
+                float fillW = trackW * ratio;
 
-            float cx = pad + fillW;
-            float cy = Height * 0.5f;
-            float outerD = 18f;
-            float innerD = _dragging ? 8.5f : (_hover ? 12f : 10f);
+                using (var bgPath = UiUtil.RoundedRect(pad, trackY, trackW, trackH, 2f))
+                using (var bgBrush = new SolidBrush(UiTheme.SliderTrackBg)) g.FillPath(bgBrush, bgPath);
 
-            using (var sh = new SolidBrush(Color.FromArgb(UiTheme.IsDark ? 65 : 28, 0, 0, 0)))
-                g.FillEllipse(sh, cx - outerD * 0.5f, cy - outerD * 0.5f + 1f, outerD, outerD);
-            using (var outerFill = new SolidBrush(UiTheme.SliderThumbOuter))
-            using (var outerRim = new Pen(UiTheme.SliderThumbRim, 1f))
-            {
-                g.FillEllipse(outerFill, cx - outerD * 0.5f, cy - outerD * 0.5f, outerD, outerD);
-                g.DrawEllipse(outerRim, cx - outerD * 0.5f, cy - outerD * 0.5f, outerD, outerD);
-            }
-            using (var innerFill = new SolidBrush(_dragging ? UiTheme.AccentPressed : (_hover ? UiTheme.AccentHover : UiTheme.Accent)))
-                g.FillEllipse(innerFill, cx - innerD * 0.5f, cy - innerD * 0.5f, innerD, innerD);
+                if (fillW > 1f)
+                {
+                    using (var fgPath = UiUtil.RoundedRect(pad, trackY, fillW, trackH, 2f))
+                    using (var fgBrush = new SolidBrush(UiTheme.Accent)) g.FillPath(fgBrush, fgPath);
+                }
+
+                float cx = pad + fillW;
+                float cy = Height * 0.5f;
+                float outerD = 18f;
+                float innerD = _dragging ? 8.5f : (_hover ? 12f : 10f);
+
+                using (var sh = new SolidBrush(Color.FromArgb(UiTheme.IsDark ? 65 : 28, 0, 0, 0)))
+                    g.FillEllipse(sh, cx - outerD * 0.5f, cy - outerD * 0.5f + 1f, outerD, outerD);
+                using (var outerFill = new SolidBrush(UiTheme.SliderThumbOuter))
+                using (var outerRim = new Pen(UiTheme.SliderThumbRim, 1f))
+                {
+                    g.FillEllipse(outerFill, cx - outerD * 0.5f, cy - outerD * 0.5f, outerD, outerD);
+                    g.DrawEllipse(outerRim, cx - outerD * 0.5f, cy - outerD * 0.5f, outerD, outerD);
+                }
+                using (var innerFill = new SolidBrush(_dragging ? UiTheme.AccentPressed : (_hover ? UiTheme.AccentHover : UiTheme.Accent)))
+                    g.FillEllipse(innerFill, cx - innerD * 0.5f, cy - innerD * 0.5f, innerD, innerD);
+            });
         }
     }
 
-    /// <summary>
-    /// Authentic Restrained WinUI 3 Segmented Selector:
-    /// Selected option uses subtle elevated surface + crisp 2.5px bottom Accent pill (NEVER loud neon blocks!).
-    /// </summary>
     sealed class MonoSegmented : Control
     {
         private string[] _items = new string[0];
@@ -903,7 +1282,15 @@ namespace P22Display
             set { if (value >= 0 && value < _items.Length && value != _selectedIndex) { _selectedIndex = value; Invalidate(); } }
         }
 
-        public MonoSegmented() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.4f); Height = 28; }
+        public MonoSegmented()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Cursor = Cursors.Hand;
+            Font = new Font("Microsoft YaHei UI", 8.4f);
+            Height = 28;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e) { int idx = HitTest(e.X); if (idx != _hoverIndex) { _hoverIndex = idx; Invalidate(); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { _hoverIndex = -1; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
@@ -921,6 +1308,12 @@ namespace P22Display
             base.OnMouseDown(e);
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         private int HitTest(int x)
         {
             if (_items.Length == 0) return -1;
@@ -930,67 +1323,75 @@ namespace P22Display
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var pbg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(pbg, ClientRectangle);
-
-            using (var outer = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
-            using (var bg = new SolidBrush(UiTheme.BgSubtle))
-            using (var pen = new Pen(UiTheme.BorderControl, 1f)) { g.FillPath(bg, outer); g.DrawPath(pen, outer); }
-
-            if (_items.Length == 0) return;
-            float segW = (Width - 6f) / _items.Length;
-
-            for (int i = 0; i < _items.Length; i++)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                var rect = new RectangleF(3f + i * segW, 3f, segW, Height - 6f);
-                bool sel = (i == _selectedIndex);
-                bool hov = (i == _hoverIndex);
+                Color trackFill = glass ? UiTheme.GlassSubtleOverlay : UiTheme.BgSubtle;
+                using (var outer = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
+                using (var bg = new SolidBrush(trackFill))
+                using (var pen = new Pen(UiTheme.BorderControl, 1f)) { g.FillPath(bg, outer); g.DrawPath(pen, outer); }
 
-                if (sel)
+                if (_items.Length == 0) return;
+                float segW = (Width - 6f) / _items.Length;
+
+                for (int i = 0; i < _items.Length; i++)
                 {
-                    Color selFill = UiTheme.IsDark ? UiTheme.BgControlHover : Color.White;
-                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
-                    using (var fill = new SolidBrush(selFill))
-                    using (var rim = new Pen(UiTheme.BorderControl, 1f))
+                    var rect = new RectangleF(3f + i * segW, 3f, segW, Height - 6f);
+                    bool sel = (i == _selectedIndex);
+                    bool hov = (i == _hoverIndex);
+
+                    if (sel)
                     {
-                        g.FillPath(fill, sp);
-                        g.DrawPath(rim, sp);
+                        Color selFill = glass
+                            ? (UiTheme.IsDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(220, 255, 255, 255))
+                            : (UiTheme.IsDark ? UiTheme.BgControlHover : Color.White);
+                        using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
+                        using (var fill = new SolidBrush(selFill))
+                        using (var rim = new Pen(UiTheme.BorderControl, 1f))
+                        {
+                            g.FillPath(fill, sp);
+                            g.DrawPath(rim, sp);
+                        }
+                        Color refBg = UiTheme.IsDark ? UiTheme.BgControlHover : Color.White;
+                        float indW = Math.Min(26f, rect.Width * 0.36f);
+                        float indX = rect.X + (rect.Width - indW) * 0.5f;
+                        using (var ind = UiUtil.RoundedRect(indX, rect.Bottom - 2.6f, indW, 2.2f, 1.1f))
+                        using (var ib = new SolidBrush(UiTheme.EnsureContrast(UiTheme.AccentIndicator, refBg, 3.0)))
+                            g.FillPath(ib, ind);
                     }
-                    // Restrained Win11 2.5px bottom Accent indicator bar (WCAG contrast protected)
-                    float indW = Math.Min(26f, rect.Width * 0.36f);
-                    float indX = rect.X + (rect.Width - indW) * 0.5f;
-                    using (var ind = UiUtil.RoundedRect(indX, rect.Bottom - 2.6f, indW, 2.2f, 1.1f))
-                    using (var ib = new SolidBrush(UiTheme.EnsureContrast(UiTheme.AccentIndicator, selFill, 3.0)))
-                        g.FillPath(ib, ind);
-                }
-                else if (hov)
-                {
-                    using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
-                    using (var fill = new SolidBrush(UiTheme.BgControl))
-                        g.FillPath(fill, sp);
-                }
+                    else if (hov)
+                    {
+                        Color hovFill = glass
+                            ? (UiTheme.IsDark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(110, 255, 255, 255))
+                            : UiTheme.BgControl;
+                        using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
+                        using (var fill = new SolidBrush(hovFill))
+                            g.FillPath(fill, sp);
+                    }
 
-                Color tc = sel ? UiTheme.TextPrimary : (hov ? UiTheme.TextPrimary : UiTheme.TextSecondary);
-                using (var f = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
-                using (var b = new SolidBrush(tc))
-                    g.DrawString(_items[i], f, b, new RectangleF(rect.X, rect.Y - 0.5f, rect.Width, rect.Height), UiUtil.SfCenter);
-            }
+                    Color tc = sel ? UiTheme.TextPrimary : (hov ? UiTheme.TextPrimary : UiTheme.TextSecondary);
+                    using (var f = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
+                    using (var b = new SolidBrush(tc))
+                        g.DrawString(_items[i], f, b, new RectangleF(rect.X, rect.Y - 0.5f, rect.Width, rect.Height), UiUtil.SfCenter);
+                }
+            });
         }
     }
 
-    /// <summary>
-    /// Authentic WinUI 3 ToggleSwitch (Dark & Light mode native).
-    /// </summary>
     sealed class MonoToggle : Control
     {
         private bool _checked, _hover;
         public event EventHandler CheckedChanged;
         public bool Checked { get { return _checked; } set { if (_checked != value) { _checked = value; Invalidate(); } } }
 
-        public MonoToggle() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.8f); Height = 26; }
+        public MonoToggle()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Cursor = Cursors.Hand;
+            Font = new Font("Microsoft YaHei UI", 8.8f);
+            Height = 26;
+        }
+
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e)
@@ -999,42 +1400,45 @@ namespace P22Display
             base.OnMouseDown(e);
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(bg, ClientRectangle);
-
-            float pw = 40f, ph = 20f, py = (Height - ph) * 0.5f;
-            if (_checked)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                using (var pill = UiUtil.RoundedRect(0.5f, py, pw - 1f, ph, ph * 0.5f))
-                using (var fill = new SolidBrush(_hover ? UiTheme.AccentHover : UiTheme.Accent))
-                    g.FillPath(fill, pill);
-
-                float knobD = _hover ? 13f : 12f;
-                using (var knob = new SolidBrush(UiTheme.AccentText))
-                    g.FillEllipse(knob, pw - knobD - 4f, py + (ph - knobD) * 0.5f, knobD, knobD);
-            }
-            else
-            {
-                using (var pill = UiUtil.RoundedRect(0.5f, py + 0.5f, pw - 1.5f, ph - 1f, (ph - 1f) * 0.5f))
-                using (var fill = new SolidBrush(_hover ? UiTheme.BgControlHover : UiTheme.ToggleOffFill))
-                using (var pen = new Pen(UiTheme.ToggleOffBorder, 1.2f))
+                float pw = 40f, ph = 20f, py = (Height - ph) * 0.5f;
+                if (_checked)
                 {
-                    g.FillPath(fill, pill);
-                    g.DrawPath(pen, pill);
+                    using (var pill = UiUtil.RoundedRect(0.5f, py, pw - 1f, ph, ph * 0.5f))
+                    using (var fill = new SolidBrush(_hover ? UiTheme.AccentHover : UiTheme.Accent))
+                        g.FillPath(fill, pill);
+
+                    float knobD = _hover ? 13f : 12f;
+                    using (var knob = new SolidBrush(UiTheme.AccentText))
+                        g.FillEllipse(knob, pw - knobD - 4f, py + (ph - knobD) * 0.5f, knobD, knobD);
+                }
+                else
+                {
+                    using (var pill = UiUtil.RoundedRect(0.5f, py + 0.5f, pw - 1.5f, ph - 1f, (ph - 1f) * 0.5f))
+                    using (var fill = new SolidBrush(_hover ? (glass ? UiTheme.GlassControlHover : UiTheme.BgControlHover) : UiTheme.ToggleOffFill))
+                    using (var pen = new Pen(UiTheme.ToggleOffBorder, 1.2f))
+                    {
+                        g.FillPath(fill, pill);
+                        g.DrawPath(pen, pill);
+                    }
+
+                    float knobD = _hover ? 13f : 12f;
+                    using (var knob = new SolidBrush(UiTheme.ToggleOffKnob))
+                        g.FillEllipse(knob, 4f, py + (ph - knobD) * 0.5f, knobD, knobD);
                 }
 
-                float knobD = _hover ? 13f : 12f;
-                using (var knob = new SolidBrush(UiTheme.ToggleOffKnob))
-                    g.FillEllipse(knob, 4f, py + (ph - knobD) * 0.5f, knobD, knobD);
-            }
-
-            using (var brush = new SolidBrush(_checked ? UiTheme.TextPrimary : UiTheme.TextSecondary))
-                g.DrawString(Text, Font, brush, new RectangleF(pw + 10f, 0, Width - pw - 10f, Height), UiUtil.SfNearEllipsis);
+                using (var brush = new SolidBrush(_checked ? UiTheme.TextPrimary : UiTheme.TextSecondary))
+                    g.DrawString(Text, Font, brush, new RectangleF(pw + 10f, 0, Width - pw - 10f, Height), UiUtil.SfNearEllipsis);
+            });
         }
     }
 
@@ -1042,30 +1446,55 @@ namespace P22Display
     {
         public Color SwatchColor = Color.White;
         private bool _hover;
-        public ColorChip() { DoubleBuffered = true; Cursor = Cursors.Hand; Font = new Font("Microsoft YaHei UI", 8.5f); Size = new Size(113, 28); }
+        public ColorChip()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+            Cursor = Cursors.Hand;
+            Font = new Font("Microsoft YaHei UI", 8.5f);
+            Size = new Size(141, 28);
+        }
+
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var pbg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(pbg, ClientRectangle);
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
+            {
+                Color bg = glass ? (_hover ? UiTheme.GlassControlHover : UiTheme.GlassControlFill)
+                                 : (_hover ? UiTheme.BgControlHover : UiTheme.BgControl);
+                using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
+                {
+                    if (glass && bg.A < 255)
+                    {
+                        g.CompositingMode = CompositingMode.SourceCopy;
+                        using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                        g.CompositingMode = CompositingMode.SourceOver;
+                    }
+                    else
+                    {
+                        using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                    }
+                    using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f))
+                        g.DrawPath(pen, p);
+                }
+                UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl, UiTheme.ElevationEdge);
 
-            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
-            using (var fill = new SolidBrush(_hover ? UiTheme.BgControlHover : UiTheme.BgControl))
-            using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
-            UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl, UiTheme.ElevationEdge);
+                int swSz = 14, swY = (Height - swSz) / 2;
+                using (var sw = new SolidBrush(SwatchColor))
+                using (var rim = new Pen(Color.FromArgb(UiTheme.IsDark ? 100 : 80, UiTheme.IsDark ? Color.White : Color.Black), 1f))
+                { g.FillEllipse(sw, 9, swY, swSz, swSz); g.DrawEllipse(rim, 9, swY, swSz, swSz); }
 
-            int swSz = 14, swY = (Height - swSz) / 2;
-            using (var sw = new SolidBrush(SwatchColor))
-            using (var rim = new Pen(Color.FromArgb(UiTheme.IsDark ? 100 : 80, UiTheme.IsDark ? Color.White : Color.Black), 1f))
-            { g.FillEllipse(sw, 9, swY, swSz, swSz); g.DrawEllipse(rim, 9, swY, swSz, swSz); }
-
-            using (var tb = new SolidBrush(UiTheme.TextPrimary))
-                g.DrawString(Text, Font, tb, new RectangleF(30, 0, Width - 34, Height), UiUtil.SfNear);
+                using (var tb = new SolidBrush(UiTheme.TextPrimary))
+                    g.DrawString(Text, Font, tb, new RectangleF(30, 0, Width - 34, Height), UiUtil.SfNear);
+            });
         }
     }
 
@@ -1089,7 +1518,7 @@ namespace P22Display
             if (mi != null && mi.Checked)
             {
                 using (var pill = UiUtil.RoundedRect(rect.X + 2, rect.Y + 4, 3, rect.Height - 8, 1.5f))
-                using (var ab = new SolidBrush(UiTheme.Accent))
+                using (var ab = new SolidBrush(UiTheme.AccentIndicator))
                     e.Graphics.FillPath(ab, pill);
             }
         }
@@ -1120,7 +1549,8 @@ namespace P22Display
 
         public MonoDropdown()
         {
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 8.6f);
             Height = 28;
@@ -1185,40 +1615,56 @@ namespace P22Display
             base.OnMouseDown(e);
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var pbg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(pbg, ClientRectangle);
-
-            using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
-            using (var fill = new SolidBrush(_hover ? UiTheme.BgControlHover : UiTheme.BgControl))
-            using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f)) { g.FillPath(fill, p); g.DrawPath(pen, p); }
-            UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl, UiTheme.ElevationEdge);
-
-            string disp = string.IsNullOrEmpty(_selected) ? "（未选择）" : _selected;
-            Color tc = string.IsNullOrEmpty(_selected) ? UiTheme.TextDim : UiTheme.TextPrimary;
-            using (var b = new SolidBrush(tc))
-                g.DrawString(disp, Font, b, new RectangleF(10, 0, Width - 26, Height), UiUtil.SfNearEllipsis);
-
-            if (UiTheme.HasSegoeFluentIcons)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                using (var cf = new Font("Segoe Fluent Icons", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var cb = new SolidBrush(UiTheme.TextSecondary))
-                    g.DrawString("\uE70D", cf, cb, new RectangleF(Width - 22, 0, 18, Height), UiUtil.SfCenter);
-            }
-            else
-            {
-                int cx = Width - 14, cy = Height / 2 - 2;
-                using (var pen = new Pen(UiTheme.TextSecondary, 1.4f))
+                Color bg = glass ? (_hover ? UiTheme.GlassControlHover : UiTheme.GlassControlFill)
+                                 : (_hover ? UiTheme.BgControlHover : UiTheme.BgControl);
+                using (var p = UiUtil.RoundedRect(0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl))
                 {
-                    g.DrawLine(pen, cx - 4, cy, cx, cy + 4);
-                    g.DrawLine(pen, cx, cy + 4, cx + 4, cy);
+                    if (glass && bg.A < 255)
+                    {
+                        g.CompositingMode = CompositingMode.SourceCopy;
+                        using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                        g.CompositingMode = CompositingMode.SourceOver;
+                    }
+                    else
+                    {
+                        using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                    }
+                    using (var pen = new Pen(_hover ? UiTheme.BorderControlHover : UiTheme.BorderControl, 1f))
+                        g.DrawPath(pen, p);
                 }
-            }
+                UiUtil.DrawElevationEdge(g, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f, UiTheme.RadiusControl, UiTheme.ElevationEdge);
+
+                string disp = string.IsNullOrEmpty(_selected) ? "（未选择）" : _selected;
+                Color tc = string.IsNullOrEmpty(_selected) ? UiTheme.TextDim : UiTheme.TextPrimary;
+                using (var b = new SolidBrush(tc))
+                    g.DrawString(disp, Font, b, new RectangleF(10, 0, Width - 26, Height), UiUtil.SfNearEllipsis);
+
+                if (UiTheme.HasSegoeFluentIcons)
+                {
+                    using (var cf = new Font("Segoe Fluent Icons", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var cb = new SolidBrush(UiTheme.TextSecondary))
+                        g.DrawString("\uE70D", cf, cb, new RectangleF(Width - 22, 0, 18, Height), UiUtil.SfCenter);
+                }
+                else
+                {
+                    int cx = Width - 14, cy = Height / 2 - 2;
+                    using (var pen = new Pen(UiTheme.TextSecondary, 1.4f))
+                    {
+                        g.DrawLine(pen, cx - 4, cy, cx, cy + 4);
+                        g.DrawLine(pen, cx, cy + 4, cx + 4, cy);
+                    }
+                }
+            });
         }
 
         protected override void Dispose(bool disposing) { if (disposing) _menu.Dispose(); base.Dispose(disposing); }
@@ -1248,7 +1694,7 @@ namespace P22Display
 
             float pad = UiTheme.RadiusControl * 0.65f;
             float lineH = InputFocused ? 2f : 1f;
-            using (var b = new SolidBrush(InputFocused ? UiTheme.Accent : UiTheme.InputBottomIdle))
+            using (var b = new SolidBrush(InputFocused ? UiTheme.AccentIndicator : UiTheme.InputBottomIdle))
                 g.FillRectangle(b, pad, Height - lineH - 0.5f, Width - pad * 2f, lineH);
         }
     }
@@ -1335,6 +1781,7 @@ namespace P22Display
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            // Modal dialog uses opaque BgContent (with Win11 dark titlebar & rounded corners only)
             UiTheme.ApplyWin11Backdrop(Handle, 0, 0, 0, 0);
         }
     }
@@ -1360,12 +1807,13 @@ namespace P22Display
 
         private const int ArrowW = 24;
         private const int TileW = 74;
-        private const int ThumbSize = 62;
+        private const int ThumbSize = 58; // Leaves 21px for label text -> zero clipping even at 125% font metrics
         private const int Gap = 12;
 
         public PresetGalleryControl()
         {
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Cursor = Cursors.Hand;
             Font = new Font("Microsoft YaHei UI", 7.8f);
         }
@@ -1401,11 +1849,11 @@ namespace P22Display
             if (_scrollIndex < 0) _scrollIndex = 0;
         }
 
-        private Rectangle GetLeftArrowRect() { return new Rectangle(0, 4, ArrowW, ThumbSize); }
-        private Rectangle GetRightArrowRect() { return new Rectangle(Width - ArrowW, 4, ArrowW, ThumbSize); }
-        private Rectangle GetTileRect(int slotIdx) { return new Rectangle(ArrowW + 4 + slotIdx * (TileW + Gap), 1, TileW, Height - 2); }
-        private Rectangle GetThumbRect(Rectangle tileRect) { return new Rectangle(tileRect.X + (tileRect.Width - ThumbSize) / 2, tileRect.Y + 3, ThumbSize, ThumbSize); }
-        private Rectangle GetDeleteRect(Rectangle thumbRect) { return new Rectangle(thumbRect.Right - 16, thumbRect.Top + 2, 14, 14); }
+        private Rectangle GetLeftArrowRect() { return new Rectangle(0, 3, ArrowW, ThumbSize); }
+        private Rectangle GetRightArrowRect() { return new Rectangle(Width - ArrowW, 3, ArrowW, ThumbSize); }
+        private Rectangle GetTileRect(int slotIdx) { return new Rectangle(ArrowW + 4 + slotIdx * (TileW + Gap), 0, TileW, Height); }
+        private Rectangle GetThumbRect(Rectangle tileRect) { return new Rectangle(tileRect.X + (tileRect.Width - ThumbSize) / 2, tileRect.Y + 2, ThumbSize, ThumbSize); }
+        private Rectangle GetDeleteRect(Rectangle thumbRect) { return new Rectangle(thumbRect.Right - 15, thumbRect.Top + 2, 13, 13); }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
@@ -1465,83 +1913,85 @@ namespace P22Display
             base.OnMouseDown(e);
         }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(bg, ClientRectangle);
-
-            DrawArrow(g, GetLeftArrowRect(), true, _scrollIndex > 0, _hoverIndex == -3);
-            DrawArrow(g, GetRightArrowRect(), false, _scrollIndex + VisibleSlots() < TotalTiles(), _hoverIndex == -4);
-
-            int vis = VisibleSlots();
-            for (int s = 0; s < vis; s++)
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                int idx = _scrollIndex + s;
-                if (idx >= TotalTiles()) break;
-                var tr = GetTileRect(s);
-                var thumbR = GetThumbRect(tr);
-                var labelR = new RectangleF(tr.X - 4, thumbR.Bottom + 3, tr.Width + 8, 16);
+                DrawArrow(g, GetLeftArrowRect(), true, _scrollIndex > 0, _hoverIndex == -3);
+                DrawArrow(g, GetRightArrowRect(), false, _scrollIndex + VisibleSlots() < TotalTiles(), _hoverIndex == -4);
 
-                if (idx == _items.Count)
+                int vis = VisibleSlots();
+                for (int s = 0; s < vis; s++)
                 {
-                    bool hov = (_hoverIndex == -2);
-                    using (var p = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
-                    using (var fill = new SolidBrush(hov ? UiTheme.BgControlHover : UiTheme.BgSubtle))
-                    using (var pen = new Pen(hov ? UiTheme.Accent : UiTheme.BorderControl, 1.1f))
+                    int idx = _scrollIndex + s;
+                    if (idx >= TotalTiles()) break;
+                    var tr = GetTileRect(s);
+                    var thumbR = GetThumbRect(tr);
+                    var labelR = new RectangleF(tr.X - 4, thumbR.Bottom + 3, tr.Width + 8, 19);
+
+                    if (idx == _items.Count)
                     {
-                        pen.DashStyle = DashStyle.Dash;
-                        g.FillPath(fill, p);
-                        g.DrawPath(pen, p);
+                        bool hov = (_hoverIndex == -2);
+                        using (var p = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
+                        using (var fill = new SolidBrush(hov ? (glass ? UiTheme.GlassControlHover : UiTheme.BgControlHover) : (glass ? UiTheme.GlassSubtleOverlay : UiTheme.BgSubtle)))
+                        using (var pen = new Pen(hov ? UiTheme.AccentIndicator : UiTheme.BorderControl, 1.1f))
+                        {
+                            pen.DashStyle = DashStyle.Dash;
+                            g.FillPath(fill, p);
+                            g.DrawPath(pen, p);
+                        }
+                        FluentIconDrawer.Draw(g, FluentIcon.Save, thumbR.X + (thumbR.Width - 15) * 0.5f, thumbR.Y + (thumbR.Height - 15) * 0.5f, 15f, hov ? UiTheme.AccentForeground : UiTheme.TextSecondary);
+                        using (var tb = new SolidBrush(hov ? UiTheme.TextPrimary : UiTheme.TextDim))
+                            g.DrawString("保存方案", Font, tb, labelR, UiUtil.SfCenterEllipsis);
+                        continue;
                     }
-                    FluentIconDrawer.Draw(g, FluentIcon.Save, thumbR.X + (thumbR.Width - 16) * 0.5f, thumbR.Y + (thumbR.Height - 16) * 0.5f, 16f, hov ? UiTheme.Accent : UiTheme.TextSecondary);
-                    using (var tb = new SolidBrush(hov ? UiTheme.TextPrimary : UiTheme.TextDim))
-                        g.DrawString("保存方案", Font, tb, labelR, UiUtil.SfCenterEllipsis);
-                    continue;
-                }
 
-                var item = _items[idx];
-                bool sel = item.Name.Equals(_selectedName, StringComparison.OrdinalIgnoreCase);
-                bool hovered = (_hoverIndex == idx);
+                    var item = _items[idx];
+                    bool sel = item.Name.Equals(_selectedName, StringComparison.OrdinalIgnoreCase);
+                    bool hovered = (_hoverIndex == idx);
 
-                GraphicsState st = g.Save();
-                using (var clip = UiUtil.RoundedRect(thumbR.X, thumbR.Y, thumbR.Width, thumbR.Height, UiTheme.RadiusControl))
-                {
-                    g.SetClip(clip);
-                    if (item.Thumb != null) g.DrawImage(item.Thumb, thumbR);
-                    else g.FillRectangle(Brushes.Black, thumbR);
-                }
-                g.Restore(st);
-
-                Color borderCol = sel ? UiTheme.AccentIndicator : (hovered ? UiTheme.BorderControlHover : UiTheme.BorderControl);
-                using (var bp = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
-                using (var bpen = new Pen(borderCol, sel ? 2f : 1f))
-                    g.DrawPath(bpen, bp);
-
-                if (hovered)
-                {
-                    var dr = GetDeleteRect(thumbR);
-                    using (var db = new SolidBrush(_hoverDelete ? Color.FromArgb(225, 196, 43, 28) : Color.FromArgb(200, 32, 32, 36)))
-                        g.FillEllipse(db, dr);
-                    using (var xp = new Pen(Color.White, 1.3f))
+                    GraphicsState st = g.Save();
+                    using (var clip = UiUtil.RoundedRect(thumbR.X, thumbR.Y, thumbR.Width, thumbR.Height, UiTheme.RadiusControl))
                     {
-                        g.DrawLine(xp, dr.X + 4, dr.Y + 4, dr.Right - 4, dr.Bottom - 4);
-                        g.DrawLine(xp, dr.Right - 4, dr.Y + 4, dr.X + 4, dr.Bottom - 4);
+                        g.SetClip(clip);
+                        if (item.Thumb != null) g.DrawImage(item.Thumb, thumbR);
+                        else g.FillRectangle(Brushes.Black, thumbR);
                     }
-                }
+                    g.Restore(st);
 
-                using (var lf = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
-                using (var lb = new SolidBrush(sel ? UiTheme.AccentForeground : UiTheme.TextSecondary))
-                    g.DrawString(item.Name, lf, lb, labelR, UiUtil.SfCenterEllipsis);
-            }
+                    Color borderCol = sel ? UiTheme.AccentIndicator : (hovered ? UiTheme.BorderControlHover : UiTheme.BorderControl);
+                    using (var bp = UiUtil.RoundedRect(thumbR.X + 0.5f, thumbR.Y + 0.5f, thumbR.Width - 1f, thumbR.Height - 1f, UiTheme.RadiusControl))
+                    using (var bpen = new Pen(borderCol, sel ? 2f : 1f))
+                        g.DrawPath(bpen, bp);
+
+                    if (hovered)
+                    {
+                        var dr = GetDeleteRect(thumbR);
+                        using (var db = new SolidBrush(_hoverDelete ? Color.FromArgb(225, 196, 43, 28) : Color.FromArgb(200, 32, 32, 36)))
+                            g.FillEllipse(db, dr);
+                        using (var xp = new Pen(Color.White, 1.3f))
+                        {
+                            g.DrawLine(xp, dr.X + 3.5f, dr.Y + 3.5f, dr.Right - 3.5f, dr.Bottom - 3.5f);
+                            g.DrawLine(xp, dr.Right - 3.5f, dr.Y + 3.5f, dr.X + 3.5f, dr.Bottom - 3.5f);
+                        }
+                    }
+
+                    using (var lf = new Font(Font.FontFamily, Font.Size, sel ? FontStyle.Bold : FontStyle.Regular))
+                    using (var lb = new SolidBrush(sel ? UiTheme.AccentForeground : UiTheme.TextSecondary))
+                        g.DrawString(item.Name, lf, lb, labelR, UiUtil.SfCenterEllipsis);
+                }
+            });
         }
 
         private static void DrawArrow(Graphics g, Rectangle r, bool left, bool enabled, bool hover)
         {
-            Color c = !enabled ? Color.FromArgb(95, UiTheme.TextDim) : (hover ? UiTheme.Accent : UiTheme.TextSecondary);
+            Color c = !enabled ? Color.FromArgb(95, UiTheme.TextDim) : (hover ? UiTheme.AccentForeground : UiTheme.TextSecondary);
             int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
             using (var pen = new Pen(c, 1.6f))
             {
@@ -1558,9 +2008,6 @@ namespace P22Display
         }
     }
 
-    /// <summary>
-    /// Authentic WinUI 3 3-slot horizontal priority bar (Dark & Light mode native).
-    /// </summary>
     sealed class MonoPriorityBar : Control
     {
         private readonly string[] _order = { "music", "game", "default" };
@@ -1572,8 +2019,8 @@ namespace P22Display
 
         public MonoPriorityBar()
         {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
             Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold);
             Height = 28;
         }
@@ -1644,6 +2091,12 @@ namespace P22Display
         protected override void OnMouseCaptureChanged(EventArgs e) { FinishDrag(); base.OnMouseCaptureChanged(e); }
         protected override void OnMouseLeave(EventArgs e) { if (_dragIndex < 0) { _hoverIndex = -1; Cursor = Cursors.Default; Invalidate(); } base.OnMouseLeave(e); }
 
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
         private void FinishDrag()
         {
             if (_dragIndex < 0) return;
@@ -1653,53 +2106,61 @@ namespace P22Display
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : UiTheme.BgCard))
-                g.FillRectangle(bg, ClientRectangle);
-
-            float gap = SlotGap(), sw = SlotWidth();
-            using (var chevPen = new Pen(UiTheme.TextDim, 1.4f))
+            GlassRenderer.PaintControl(this, e, (g, surfaceBg, glass) =>
             {
-                chevPen.StartCap = LineCap.Round; chevPen.EndCap = LineCap.Round;
-                for (int i = 0; i < 2; i++)
+                float gap = SlotGap(), sw = SlotWidth();
+                using (var chevPen = new Pen(UiTheme.TextDim, 1.4f))
                 {
-                    float cx = 0.5f + (i + 1) * sw + i * gap + gap * 0.5f, cy = Height * 0.5f;
-                    g.DrawLine(chevPen, cx - 2.2f, cy - 3.5f, cx + 2.2f, cy);
-                    g.DrawLine(chevPen, cx + 2.2f, cy, cx - 2.2f, cy + 3.5f);
+                    chevPen.StartCap = LineCap.Round; chevPen.EndCap = LineCap.Round;
+                    for (int i = 0; i < 2; i++)
+                    {
+                        float cx = 0.5f + (i + 1) * sw + i * gap + gap * 0.5f, cy = Height * 0.5f;
+                        g.DrawLine(chevPen, cx - 2.2f, cy - 3.5f, cx + 2.2f, cy);
+                        g.DrawLine(chevPen, cx + 2.2f, cy, cx - 2.2f, cy + 3.5f);
+                    }
                 }
-            }
 
-            for (int i = 0; i < 3; i++)
-            {
-                var r = GetSlotRect(i);
-                if (i == _dragIndex)
+                for (int i = 0; i < 3; i++)
                 {
-                    using (var p = UiUtil.RoundedRect(r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl))
-                    using (var pen = new Pen(UiTheme.Accent, 1.1f)) { pen.DashStyle = DashStyle.Dash; g.DrawPath(pen, p); }
-                    continue;
+                    var r = GetSlotRect(i);
+                    if (i == _dragIndex)
+                    {
+                        using (var p = UiUtil.RoundedRect(r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl))
+                        using (var pen = new Pen(UiTheme.AccentIndicator, 1.1f)) { pen.DashStyle = DashStyle.Dash; g.DrawPath(pen, p); }
+                        continue;
+                    }
+                    DrawChip(g, r, i, _order[i], i != 2 && i == _hoverIndex, false, i == 2, glass);
                 }
-                DrawChip(g, r, i, _order[i], i != 2 && i == _hoverIndex, false, i == 2);
-            }
-            if (_dragIndex >= 0) DrawChip(g, new RectangleF(_dragDrawX, 0.5f, sw, Height - 1.5f), _dragIndex, _order[_dragIndex], true, true, false);
+                if (_dragIndex >= 0) DrawChip(g, new RectangleF(_dragDrawX, 0.5f, sw, Height - 1.5f), _dragIndex, _order[_dragIndex], true, true, false, glass);
+            });
         }
 
-        private void DrawChip(Graphics g, RectangleF r, int rankIndex, string key, bool hover, bool dragging, bool locked)
+        private void DrawChip(Graphics g, RectangleF r, int rankIndex, string key, bool hover, bool dragging, bool locked, bool glass)
         {
-            Color bg = locked ? UiTheme.BgSubtle : (dragging ? UiTheme.Accent : (hover ? UiTheme.BgControlHover : UiTheme.BgControl));
-            Color bd = locked ? UiTheme.BorderCard : (dragging ? UiTheme.Accent : (rankIndex == 0 ? Color.FromArgb(145, UiTheme.Accent) : (hover ? UiTheme.BorderControlHover : UiTheme.BorderControl)));
+            Color bg = locked ? (glass ? UiTheme.GlassSubtleFill : UiTheme.BgSubtle)
+                              : (dragging ? UiTheme.Accent : (hover ? (glass ? UiTheme.GlassControlHover : UiTheme.BgControlHover) : (glass ? UiTheme.GlassControlFill : UiTheme.BgControl)));
+            Color bd = locked ? UiTheme.BorderCard : (dragging ? UiTheme.Accent : (rankIndex == 0 ? Color.FromArgb(145, UiTheme.AccentIndicator) : (hover ? UiTheme.BorderControlHover : UiTheme.BorderControl)));
             Color tc = locked ? UiTheme.TextDim : (dragging ? UiTheme.AccentText : UiTheme.TextPrimary);
             Color badgeBg = locked ? UiTheme.BorderCard : (dragging ? Color.FromArgb(30, 0, 0, 0) : (rankIndex == 0 ? UiTheme.Accent : UiTheme.BorderControl));
             Color badgeTc = locked ? UiTheme.TextDim : (dragging ? UiTheme.AccentText : (rankIndex == 0 ? UiTheme.AccentText : UiTheme.TextSecondary));
 
             using (var p = UiUtil.RoundedRect(r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl))
-            using (var fill = new SolidBrush(bg))
-            using (var pen = new Pen(bd, dragging ? 1.4f : 1f))
             {
-                if (locked) pen.DashStyle = DashStyle.Dot;
-                g.FillPath(fill, p);
-                g.DrawPath(pen, p);
+                if (glass && bg.A < 255 && !dragging)
+                {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                    g.CompositingMode = CompositingMode.SourceOver;
+                }
+                else
+                {
+                    using (var fill = new SolidBrush(bg)) g.FillPath(fill, p);
+                }
+                using (var pen = new Pen(bd, dragging ? 1.4f : 1f))
+                {
+                    if (locked) pen.DashStyle = DashStyle.Dot;
+                    g.DrawPath(pen, p);
+                }
             }
             if (!locked && !dragging) UiUtil.DrawElevationEdge(g, r.X, r.Y, r.Width, r.Height, UiTheme.RadiusControl, UiTheme.ElevationEdge);
 
