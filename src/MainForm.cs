@@ -42,17 +42,23 @@ namespace P22Display
         private const uint RDW_UPDATENOW = 0x0100;
         private const int TransitionDurationMs = 320;
 
-        // Frameless Win11 Glass Shell Geometry (948 x 720)
+        // Frameless Win11 Glass Shell Geometry — baseline canvas 948 x 720, fluid width 948..1128
         private const int WinW = 948;
         private const int WinH = 720;
+        private const int WinWMin = 948;
+        private const int WinWMax = 1128;
+        private const int BaseCardW = 624;
+        private const int BaseGalleryY = 544;
         private const int TitleBarH = 42;
+        private const int CaptionBtnH = 32;   // WinUI 3 caption buttons: 46 x 32, top-aligned
         private const int SidebarW = 276;
         private const int ContentRadius = 8;
+        private const int ResizeGripSize = 6;
 
         private static readonly Rectangle PreviewRect = new Rectangle(38, 52, 200, 200);
         private static readonly Rectangle TelemetryRect = new Rectangle(16, 276, 244, 58);
-        private static readonly Rectangle BtnMinRect = new Rectangle(WinW - 92, 0, 46, 34);
-        private static readonly Rectangle BtnCloseRect = new Rectangle(WinW - 46, 0, 46, 34);
+        private Rectangle BtnMinRect = new Rectangle(WinW - 92, 0, 46, CaptionBtnH);
+        private Rectangle BtnCloseRect = new Rectangle(WinW - 46, 0, 46, CaptionBtnH);
         private static readonly Rectangle BtnScreenRect = new Rectangle(16, 344, 118, 32);
         private static readonly Rectangle BtnRotRect = new Rectangle(142, 344, 118, 32);
         private static readonly Rectangle[] NavItemRects =
@@ -186,6 +192,9 @@ namespace P22Display
 
         // Right Content Surface (_contentHost) & Controls
         private GlassPanel _contentHost;
+        private RoundedCard _cardGallery;
+        private MonoButton _btnSavePreset;
+        private FluentLabel _lblGalleryHint, _lblBgOffY, _lblNightTo;
         private FluentLabel _lblPageTitle, _lblActivePresetBadge;
         private GlassPanel[] _tabPages;
         private PresetGalleryControl _presetGallery;
@@ -564,9 +573,10 @@ namespace P22Display
             Text = "";
             MinimizeBox = true;
             MaximizeBox = false;
-            Size = new Size(WinW, WinH);
-            MinimumSize = new Size(WinW, WinH);
-            MaximumSize = new Size(WinW, WinH);
+            int initW = WinW + 48;
+            Size = new Size(initW, WinH);
+            MinimumSize = new Size(WinWMin, WinH);
+            MaximumSize = new Size(WinWMax, WinH);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.Black;
             ForeColor = UiTheme.TextPrimary;
@@ -1117,7 +1127,7 @@ namespace P22Display
             else if (zone == 22) { ExitApplication(); }
         }
 
-        private static Rectangle GetGlassZoneRect(int zone)
+        private Rectangle GetGlassZoneRect(int zone)
         {
             if (zone == 0) return BtnMinRect;
             if (zone == 1) return BtnCloseRect;
@@ -1136,8 +1146,10 @@ namespace P22Display
 
         private void InvalidateGlassRegion()
         {
-            Invalidate(new Rectangle(0, 0, WinW, TitleBarH));
-            Invalidate(new Rectangle(0, TitleBarH, SidebarW, WinH - TitleBarH));
+            int w = Math.Max(WinW, ClientSize.Width);
+            int h = Math.Max(WinH, ClientSize.Height);
+            Invalidate(new Rectangle(0, 0, w, TitleBarH));
+            Invalidate(new Rectangle(0, TitleBarH, SidebarW, h - TitleBarH));
         }
 
         // ==================== RIGHT WINUI 3 CONTENT HOST & PAGES ====================
@@ -1152,6 +1164,8 @@ namespace P22Display
                 BackColor = UiTheme.BgContent
             };
             Controls.Add(_contentHost);
+            int curW = Math.Max(WinWMin, ClientSize.Width);
+            int rw = BaseCardW; // Author all cards and children at baseline 624 px before capturing reflow geometry
 
             // Page Header (x = 24, y = 10, w = 624, h = 30)
             _lblPageTitle = new FluentLabel
@@ -1174,14 +1188,14 @@ namespace P22Display
                 Font = new Font("Microsoft YaHei UI", 8.2f),
                 ForeColor = UiTheme.TextDim,
                 BackColor = UiTheme.BgContent,
-                Location = new Point(360, 14),
+                Location = new Point(24 + rw - 288, 14),
                 Size = new Size(288, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 AutoEllipsis = true
             };
             _contentHost.Controls.Add(_lblActivePresetBadge);
 
-            int rw = 624;
+            _contentHost.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom | AnchorStyles.Right;
             _tabPages = new GlassPanel[4];
             for (int i = 0; i < 4; i++)
             {
@@ -1201,8 +1215,9 @@ namespace P22Display
             BuildTab3MusicAuto(_tabPages[3], rw);
 
             // Bottom Integrated Preset Gallery Card (x = 24, y = 544, w = 624, h = 124)
-            var cardGallery = new RoundedCard { Location = new Point(24, 544), Size = new Size(rw, 124) };
+            var cardGallery = new RoundedCard { Location = new Point(24, BaseGalleryY), Size = new Size(rw, 124) };
             _contentHost.Controls.Add(cardGallery);
+            _cardGallery = cardGallery;
 
             cardGallery.Controls.Add(new FluentSectionHeader
             {
@@ -1213,7 +1228,7 @@ namespace P22Display
                 BackColor = UiTheme.BgCard
             });
 
-            cardGallery.Controls.Add(new FluentLabel
+            _lblGalleryHint = new FluentLabel
             {
                 Text = "点击缩略图一键切换表盘、排版与频谱方案 · 悬停右上角删除",
                 Tag = "L:D",
@@ -1223,7 +1238,8 @@ namespace P22Display
                 Location = new Point(98, 10),
                 Size = new Size(382, 20),
                 TextAlign = ContentAlignment.MiddleLeft
-            });
+            };
+            cardGallery.Controls.Add(_lblGalleryHint);
 
             var btnSavePreset = new MonoButton
             {
@@ -1249,6 +1265,225 @@ namespace P22Display
             _presetGallery.PresetDeleteRequested += name => DeleteNamedPreset(name);
             _presetGallery.AddPresetRequested += () => PromptSavePreset();
             cardGallery.Controls.Add(_presetGallery);
+            _btnSavePreset = btnSavePreset;
+
+            CaptureReflowGroups();
+            RelayoutContent(curW);
+        }
+
+        // ==================== FLUID WINUI 3 LAYOUT REFLOW (948..1128 px) ====================
+        // All cards and child controls are authored on the baseline 624 px card canvas, captured once,
+        // and then reflowed idempotently for any client width in [948, 1128].
+        private sealed class ReflowItem
+        {
+            public Control C;
+            public Rectangle Base;
+            // 0 fixed, 1 stretch, 2 anchor right, 3 distribute row, 4 two-col left slider,
+            // 5 two-col left value / mid label, 6 two-col right slider, 7 nested status pill
+            public byte Mode;
+            public int RowIndex;
+            public int RowCount;
+            public int RowStartX;
+            public int RowGap;
+            public int RowRightMargin;
+            public Control NestedChild;
+            public int NestedChildBaseW;
+        }
+        private sealed class ReflowGroup
+        {
+            public RoundedCard Card;
+            public int BaseCardW;
+            public int BaseCardH;
+            public readonly List<ReflowItem> Items = new List<ReflowItem>();
+        }
+        private List<ReflowGroup> _reflowGroups;
+
+        private void CaptureReflowGroups()
+        {
+            _reflowGroups = new List<ReflowGroup>();
+            if (_tabPages == null) return;
+            foreach (var page in _tabPages)
+            {
+                if (page == null) continue;
+                foreach (Control c in page.Controls)
+                {
+                    var card = c as RoundedCard;
+                    if (card != null) _reflowGroups.Add(CaptureGroup(card));
+                }
+            }
+            if (_cardGallery != null)
+            {
+                var g = CaptureGroup(_cardGallery);
+                foreach (var it in g.Items)
+                {
+                    if (it.C == _btnSavePreset) it.Mode = 2;
+                    else if (it.C == _lblGalleryHint) it.Mode = 1;
+                }
+                _reflowGroups.Add(g);
+            }
+        }
+
+        private ReflowGroup CaptureGroup(RoundedCard card)
+        {
+            var g = new ReflowGroup { Card = card, BaseCardW = card.Width, BaseCardH = card.Height };
+            foreach (Control c in card.Controls)
+            {
+                if (c == null) continue;
+                var item = new ReflowItem { C = c, Base = c.Bounds };
+
+                if (c == _sldBgOffX) { item.Mode = 4; }
+                else if (c == _lblBgOffXVal || c == _lblBgOffY) { item.Mode = 5; }
+                else if (c == _sldBgOffY) { item.Mode = 6; }
+                else if (c == _lblBgOffYVal || c == _lblNightTo) { item.Mode = 2; }
+                else if (c == _ddFont || c == _lblBgFile) { item.Mode = 1; }
+                else if (c == _togSpectrum || c == _togFsAuto || c == _togNightDim) { item.Mode = 0; }
+                else if (c is MonoSlider || c is MonoSegmented || c is MonoPriorityBar || c is PresetGalleryControl || c is FluentHairline) { item.Mode = 1; }
+                else if (c is RoundedCard)
+                {
+                    item.Mode = 7;
+                    if (c.Controls.Count > 0)
+                    {
+                        item.NestedChild = c.Controls[0];
+                        item.NestedChildBaseW = item.NestedChild.Width;
+                    }
+                }
+                else if (c is MonoDropdown) { item.Mode = 2; }
+                else if (c is MonoButton)
+                {
+                    // Left-aligned action buttons stay fixed unless part of a multi-column grid (handled below)
+                    item.Mode = (c.Left >= 340) ? (byte)2 : (byte)0;
+                }
+                else if (c is MonoToggle) { item.Mode = 3; }
+                else if (c is ColorChip) { item.Mode = (c.Left >= 340) ? (byte)2 : (byte)0; }
+                else if (c is FluentLabel)
+                {
+                    var lbl = (FluentLabel)c;
+                    if (lbl.TextAlign == ContentAlignment.MiddleRight && c.Left >= 450) item.Mode = 2;
+                    else if (c.Width >= 500) item.Mode = 1;
+                    else item.Mode = 0;
+                }
+                else item.Mode = 0;
+
+                g.Items.Add(item);
+            }
+
+            // Detect multi-column horizontal rows of uniform controls: toggles, color chips, and dial button grid
+            AssignRowDistribution(g, it => it.C is MonoToggle && it.Mode == 3, true);
+            AssignRowDistribution(g, it => it.C is ColorChip, false);
+            AssignRowDistribution(g, it => it.C is MonoButton && _dialBtns != null && Array.IndexOf(_dialBtns, it.C) >= 0, false);
+
+            return g;
+        }
+
+        private static void AssignRowDistribution(ReflowGroup g, Func<ReflowItem, bool> predicate, bool stretchSingle)
+        {
+            var matched = new List<ReflowItem>();
+            foreach (var it in g.Items) if (predicate(it)) matched.Add(it);
+            if (matched.Count == 0) return;
+
+            matched.Sort((a, b) => a.Base.Y != b.Base.Y ? a.Base.Y.CompareTo(b.Base.Y) : a.Base.X.CompareTo(b.Base.X));
+            var rows = new List<List<ReflowItem>>();
+            foreach (var it in matched)
+            {
+                List<ReflowItem> row = rows.Count > 0 ? rows[rows.Count - 1] : null;
+                if (row == null || Math.Abs(row[0].Base.Y - it.Base.Y) > 8) { row = new List<ReflowItem>(); rows.Add(row); }
+                row.Add(it);
+            }
+            foreach (var list in rows)
+            {
+                if (list.Count < 2)
+                {
+                    if (stretchSingle)
+                        foreach (var it in list) it.Mode = (it.Base.Width >= 450) ? (byte)1 : (byte)0;
+                    continue;
+                }
+                list.Sort((a, b) => a.Base.X.CompareTo(b.Base.X));
+                int minX = list[0].Base.X;
+                int gap = Math.Max(6, list[1].Base.X - list[0].Base.Right);
+                int rightMargin = Math.Max(16, g.BaseCardW - list[list.Count - 1].Base.Right);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    list[i].Mode = 3;
+                    list[i].RowCount = list.Count;
+                    list[i].RowIndex = i;
+                    list[i].RowStartX = minX;
+                    list[i].RowGap = gap;
+                    list[i].RowRightMargin = rightMargin;
+                }
+            }
+        }
+
+        private void RelayoutContent(int clientW)
+        {
+            if (_contentHost == null) return;
+            if (_reflowGroups == null) CaptureReflowGroups();
+            if (_reflowGroups == null) return;
+
+            int w = Math.Max(WinWMin, Math.Min(WinWMax, clientW));
+            int d = w - WinW;
+            BtnMinRect = new Rectangle(w - 92, 0, 46, CaptionBtnH);
+            BtnCloseRect = new Rectangle(w - 46, 0, 46, CaptionBtnH);
+
+            _contentHost.Location = new Point(SidebarW, TitleBarH);
+            _contentHost.Size = new Size(w - SidebarW, WinH - TitleBarH);
+
+            int rw = BaseCardW + d;
+            if (_lblActivePresetBadge != null) _lblActivePresetBadge.Location = new Point(24 + rw - 288, 14);
+            if (_tabPages != null)
+                foreach (var p in _tabPages) if (p != null) p.Size = new Size(rw, 490);
+            if (_cardGallery != null) _cardGallery.Size = new Size(rw, 124);
+
+            foreach (var g in _reflowGroups)
+            {
+                int gd = rw - g.BaseCardW;
+                int halfL = gd / 2;
+                int halfR = gd - halfL;
+                if (g.Card != null) g.Card.Size = new Size(rw, g.BaseCardH);
+                foreach (var it in g.Items)
+                {
+                    if (it.C == null) continue;
+                    switch (it.Mode)
+                    {
+                        case 1:
+                            it.C.Bounds = new Rectangle(it.Base.X, it.Base.Y, Math.Max(40, it.Base.Width + gd), it.Base.Height);
+                            break;
+                        case 2:
+                            it.C.Location = new Point(it.Base.X + gd, it.Base.Y);
+                            break;
+                        case 3:
+                            {
+                                int rowStart = it.RowStartX;
+                                int gap = it.RowGap > 0 ? it.RowGap : 8;
+                                int inner = rw - rowStart - it.RowRightMargin;
+                                int colW = (inner - (it.RowCount - 1) * gap) / it.RowCount;
+                                if (colW < it.Base.Width) colW = it.Base.Width;
+                                int x = rowStart + it.RowIndex * (colW + gap);
+                                int itemW = (it.RowIndex == it.RowCount - 1) ? Math.Max(colW, rw - it.RowRightMargin - x) : colW;
+                                it.C.Bounds = new Rectangle(x, it.Base.Y, itemW, it.Base.Height);
+                                break;
+                            }
+                        case 4:
+                            it.C.Bounds = new Rectangle(it.Base.X, it.Base.Y, Math.Max(60, it.Base.Width + halfL), it.Base.Height);
+                            break;
+                        case 5:
+                            it.C.Location = new Point(it.Base.X + halfL, it.Base.Y);
+                            break;
+                        case 6:
+                            it.C.Bounds = new Rectangle(it.Base.X + halfL, it.Base.Y, Math.Max(60, it.Base.Width + halfR), it.Base.Height);
+                            break;
+                        case 7:
+                            it.C.Bounds = new Rectangle(it.Base.X, it.Base.Y, Math.Max(80, it.Base.Width + gd), it.Base.Height);
+                            if (it.NestedChild != null)
+                                it.NestedChild.Width = Math.Max(40, it.NestedChildBaseW + gd);
+                            break;
+                        default:
+                            it.C.Bounds = it.Base;
+                            break;
+                    }
+                }
+            }
+
+            Invalidate(new Rectangle(0, 0, Math.Max(w, ClientSize.Width), TitleBarH));
         }
 
         private void SwitchTabPage(int idx)
@@ -1561,7 +1796,7 @@ namespace P22Display
             cardBg.Controls.Add(_sldBgOffX);
             _lblBgOffXVal = AddValueLabel(cardBg, "0%", 260, 140, 44, false);
 
-            AddFieldLabel(cardBg, "偏移 Y", 320, 140, 48);
+            _lblBgOffY = AddFieldLabel(cardBg, "偏移 Y", 320, 140, 48);
             _sldBgOffY = new MonoSlider { Location = new Point(372, 139), Size = new Size(186, 24), Minimum = -100, Maximum = 100, BackColor = UiTheme.BgCard };
             _sldBgOffY.ValueChanged += (s, e) => { if (_updatingUi) return; _lblBgOffYVal.Text = _sldBgOffY.Value + "%"; ApplyChange(c => c.BgOffsetY = _sldBgOffY.Value / 100f); };
             cardBg.Controls.Add(_sldBgOffY);
@@ -1718,7 +1953,7 @@ namespace P22Display
             };
             cardAuto.Controls.Add(_ddNightStart);
 
-            cardAuto.Controls.Add(new FluentLabel
+            _lblNightTo = new FluentLabel
             {
                 Text = "至",
                 Tag = "L:D",
@@ -1728,7 +1963,8 @@ namespace P22Display
                 Location = new Point(464, 199),
                 Size = new Size(28, 22),
                 TextAlign = ContentAlignment.MiddleCenter
-            });
+            };
+            cardAuto.Controls.Add(_lblNightTo);
 
             _ddNightEnd = new MonoDropdown { Location = new Point(496, 196), Size = new Size(110, 28), BackColor = UiTheme.BgCard };
             _ddNightEnd.SetItems(hours);
@@ -1998,9 +2234,9 @@ namespace P22Display
             });
         }
 
-        private static void AddFieldLabel(Control parent, string text, int x, int y, int width = 72)
+        private static FluentLabel AddFieldLabel(Control parent, string text, int x, int y, int width = 72)
         {
-            parent.Controls.Add(new FluentLabel
+            var lbl = new FluentLabel
             {
                 Text = text,
                 Tag = "L:S",
@@ -2010,7 +2246,9 @@ namespace P22Display
                 Location = new Point(x, y),
                 Size = new Size(width, 22),
                 TextAlign = ContentAlignment.MiddleLeft
-            });
+            };
+            parent.Controls.Add(lbl);
+            return lbl;
         }
 
         private static FluentLabel AddValueLabel(Control parent, string text, int x, int y, int w, bool primary)
@@ -2722,6 +2960,7 @@ namespace P22Display
         {
             base.OnResize(e);
             UpdateUiVisibilityFlag();
+            if (_contentHost != null) RelayoutContent(ClientSize.Width);
             if (_uiVisible && !_previewHasFrame && !_previewOnly) TriggerFramePush();
         }
 
@@ -2785,9 +3024,24 @@ namespace P22Display
             {
                 int lParam = unchecked((int)m.LParam.ToInt64());
                 Point pt = PointToClient(new Point((short)(lParam & 0xFFFF), (short)((lParam >> 16) & 0xFFFF)));
-                if (pt.Y >= 0 && pt.Y < TitleBarH && !BtnMinRect.Contains(pt) && !BtnCloseRect.Contains(pt))
+                if (pt.Y >= 0 && pt.Y < CaptionBtnH && (BtnMinRect.Contains(pt) || BtnCloseRect.Contains(pt)))
+                {
+                    m.Result = (IntPtr)HTCLIENT;
+                    return;
+                }
+                if (pt.Y >= 0 && pt.Y < TitleBarH)
                 {
                     m.Result = (IntPtr)HTCAPTION;
+                    return;
+                }
+                if (pt.X >= ClientSize.Width - 12 && pt.Y >= ClientSize.Height - 12)
+                {
+                    m.Result = (IntPtr)17; // HTBOTTOMRIGHT — native Win11 resize grip
+                    return;
+                }
+                if (pt.X >= ClientSize.Width - ResizeGripSize && pt.Y >= TitleBarH)
+                {
+                    m.Result = (IntPtr)11; // HTRIGHT — horizontal resize border
                     return;
                 }
                 m.Result = (IntPtr)HTCLIENT;

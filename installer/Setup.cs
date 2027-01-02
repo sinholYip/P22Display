@@ -17,8 +17,8 @@ using Windows.UI.ViewManagement;
 [assembly: AssemblyTitle("P22 Display 安装程序")]
 [assembly: AssemblyDescription("MSI MPG CORELIQUID P22 同屏显示工具安装向导")]
 [assembly: AssemblyProduct("P22 Display Setup")]
-[assembly: AssemblyVersion("2.2.1.0")]
-[assembly: AssemblyFileVersion("2.2.1.0")]
+[assembly: AssemblyVersion("2.2.2.0")]
+[assembly: AssemblyFileVersion("2.2.2.0")]
 
 namespace P22Setup
 {
@@ -127,7 +127,7 @@ namespace P22Setup
     static class InstallerEngine
     {
         public const string AppName = "P22 Display";
-        public const string AppVersion = "2.2.1.0";
+        public const string AppVersion = "2.2.2.0";
         private const string TaskName = "MSI_P22_CustomDisplay";
         private const string RegKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P22Display";
         [DllImport("shell32.dll")] private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
@@ -1497,7 +1497,7 @@ namespace P22Setup
 
             using (var fSub = new Font("Microsoft YaHei UI", 8.4f))
             using (var bSub = new SolidBrush(SetupTheme.IsLight ? Color.FromArgb(50, 50, 50) : Color.FromArgb(208, 208, 208)))
-                g.DrawString("v2.2.1  ·  Windows 11 Fluent 风格 / 音频频谱 / 黑胶取色 / 零接触联动", fSub, bSub, new PointF(82f, 49f));
+                g.DrawString("v2.2.2  ·  Windows 11 Fluent 风格 / 音频频谱 / 黑胶取色 / 零接触联动", fSub, bSub, new PointF(82f, 49f));
 
             // Caption Minimize button
             if (_hoverCap == 1)

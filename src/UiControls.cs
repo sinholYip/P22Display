@@ -140,11 +140,16 @@ namespace P22Display
         private static IntPtr GetCachedHFont(Font f)
         {
             if (_hFontCache == null) _hFontCache = new Dictionary<string, IntPtr>(32);
-            string key = f.Name + "|" + f.Size.ToString("0.##") + "|" + (int)f.Style + "|" + (int)f.Unit;
+            // WinUI 3 type ramp is applied uniformly here: point-sized fonts are scaled by UiTheme.FontScale
+            // so every label, toggle, button and caption shares one consistent Fluent typography step.
+            float size = f.Unit == GraphicsUnit.Pixel ? f.Size : f.Size * UiTheme.FontScale;
+            string key = f.Name + "|" + size.ToString("0.##") + "|" + (int)f.Style + "|" + (int)f.Unit;
             IntPtr hf;
             if (_hFontCache.TryGetValue(key, out hf) && hf != IntPtr.Zero)
                 return hf;
-            hf = f.ToHfont();
+            Font scaled = f.Unit == GraphicsUnit.Pixel ? f : new Font(f.FontFamily, size, f.Style, GraphicsUnit.Point);
+            hf = scaled.ToHfont();
+            if (!ReferenceEquals(scaled, f)) scaled.Dispose();
             _hFontCache[key] = hf;
             return hf;
         }
@@ -364,6 +369,9 @@ namespace P22Display
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
         [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS pMarInset);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        // WinUI 3 type ramp scale applied to all point-sized text (body 14px, caption 12px, title 28px equivalents)
+        public static float FontScale = 1.08f;
 
         public const int RadiusCard = 8;
         public const int RadiusControl = 4;
@@ -1091,6 +1099,16 @@ namespace P22Display
                         }
                     }
                 }
+                if (IsContentRoot)
+                {
+                    // Win11 resize grip: subtle dotted diagonal at the bottom-right corner of the content surface
+                    using (var dotBrush = new SolidBrush(UiTheme.IsDark ? Color.FromArgb(120, 158, 158, 166) : Color.FromArgb(110, 98, 98, 108)))
+                    {
+                        for (int i = 0; i < 3; i++)
+                            for (int j = 0; j <= i; j++)
+                                g.FillRectangle(dotBrush, Width - 9 - i * 4, Height - 9 - j * 4, 1.6f, 1.6f);
+                    }
+                }
                 // Non-root GlassPanel (_tabPages[i]) is already pixel-exact filled with GlassContentFill by GlassRenderer.PaintControl!
             });
         }
@@ -1303,7 +1321,11 @@ namespace P22Display
                 if (ButtonStyle == FluentButtonStyle.Accent)
                 {
                     bg = UiTheme.GetAccentFill(surfaceBg, _hover, _down);
-                    bd = bg;
+                    // Neutral (silver/gray) Windows accents yield a very light accent fill: add a crisp
+                    // 1px rim so the primary button never reads as a disabled flat rectangle.
+                    int maxC = Math.Max(bg.R, Math.Max(bg.G, bg.B)), minC = Math.Min(bg.R, Math.Min(bg.G, bg.B));
+                    bool neutralAccent = (maxC - minC) < 18;
+                    bd = neutralAccent ? Color.FromArgb(UiTheme.IsDark ? 90 : 60, UiTheme.IsDark ? 255 : 0, UiTheme.IsDark ? 255 : 0, UiTheme.IsDark ? 255 : 0) : bg;
                     tc = UiTheme.BestTextColor(bg);
                 }
                 else if (ButtonStyle == FluentButtonStyle.Danger)
@@ -1394,7 +1416,9 @@ namespace P22Display
                     {
                         float iconSz = Height >= 36 ? 15f : 13.5f;
                         float gap = 5.5f;
-                        SizeF textSz = g.MeasureString(Text, drawFont, Width, StringFormat.GenericTypographic);
+                        SizeF textSz;
+                        using (var mf = new Font(drawFont.FontFamily, drawFont.Size * UiTheme.FontScale, drawFont.Style, GraphicsUnit.Point))
+                            textSz = g.MeasureString(Text, mf, Width, StringFormat.GenericTypographic);
                         float totalW = iconSz + gap + textSz.Width;
                         float startX = Math.Max(7f, (Width - totalW) * 0.5f);
                         float iconY = (Height - iconSz) * 0.5f;
@@ -1567,27 +1591,40 @@ namespace P22Display
 
                     if (sel)
                     {
+                        // WinUI 3 SelectorBar / Segmented: elevated pill + bottom accent indicator bar
                         Color selFill = glass
-                            ? (UiTheme.IsDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(220, 255, 255, 255))
+                            ? (UiTheme.IsDark ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(232, 255, 255, 255))
                             : (UiTheme.IsDark ? UiTheme.BgControlHover : Color.White);
                         using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
-                        using (var fill = new SolidBrush(selFill))
-                        using (var rim = new Pen(UiTheme.BorderControl, 1f))
                         {
-                            g.FillPath(fill, sp);
-                            g.DrawPath(rim, sp);
+                            // Soft elevation shadow under the selected pill (WinUI control elevation)
+                            using (var sh = new SolidBrush(Color.FromArgb(UiTheme.IsDark ? 70 : 26, 0, 0, 0)))
+                            using (var shp = UiUtil.RoundedRect(rect.X + 0.5f, rect.Y + 1.6f, rect.Width, rect.Height, UiTheme.RadiusInner))
+                                g.FillPath(sh, shp);
+                            if (glass && selFill.A < 255)
+                            {
+                                g.CompositingMode = CompositingMode.SourceCopy;
+                                using (var fill = new SolidBrush(selFill)) g.FillPath(fill, sp);
+                                g.CompositingMode = CompositingMode.SourceOver;
+                            }
+                            else
+                            {
+                                using (var fill = new SolidBrush(selFill)) g.FillPath(fill, sp);
+                            }
+                            using (var rim = new Pen(UiTheme.BorderControlHover, 1f))
+                                g.DrawPath(rim, sp);
                         }
                         Color refBg = UiTheme.IsDark ? UiTheme.BgControlHover : Color.White;
-                        float indW = Math.Min(26f, rect.Width * 0.36f);
+                        float indW = Math.Min(30f, rect.Width * 0.42f);
                         float indX = rect.X + (rect.Width - indW) * 0.5f;
-                        using (var ind = UiUtil.RoundedRect(indX, rect.Bottom - 2.6f, indW, 2.2f, 1.1f))
+                        using (var ind = UiUtil.RoundedRect(indX, rect.Bottom - 3.4f, indW, 2.6f, 1.3f))
                         using (var ib = new SolidBrush(UiTheme.EnsureContrast(UiTheme.AccentIndicator, refBg, 3.0)))
                             g.FillPath(ib, ind);
                     }
                     else if (hov)
                     {
                         Color hovFill = glass
-                            ? (UiTheme.IsDark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(110, 255, 255, 255))
+                            ? (UiTheme.IsDark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(120, 255, 255, 255))
                             : UiTheme.BgControl;
                         using (var sp = UiUtil.RoundedRect(rect.X, rect.Y, rect.Width, rect.Height, UiTheme.RadiusInner))
                         using (var fill = new SolidBrush(hovFill))

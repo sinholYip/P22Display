@@ -79,6 +79,7 @@ namespace P22Display
             bool previewSpectrum = false;
             bool previewGameBlur = false;
             bool previewLiveScreen = false;
+            int previewWidth = 0;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -109,6 +110,7 @@ namespace P22Display
                 else if (a == "--preview-spectrum") previewSpectrum = true;
                 else if (a == "--preview-game-blur") previewGameBlur = true;
                 else if (a == "--preview-live") previewLiveScreen = true;
+                else if (a == "--preview-width" && i + 1 < args.Length) int.TryParse(args[++i], out previewWidth);
             }
 
             if (uninstallCleanup)
@@ -140,6 +142,7 @@ namespace P22Display
                 using (var form = new MainForm(dataDir, configPath, config, false, true))
                 {
                     form.StartPosition = FormStartPosition.Manual;
+                    if (previewWidth > 0) form.Width = Math.Max(form.MinimumSize.Width, Math.Min(form.MaximumSize.Width, previewWidth));
                     form.Location = previewLiveScreen ? new Point(120, 80) : new Point(-2400, -2400);
                     if (previewLiveScreen) form.TopMost = true;
                     form.Show();
